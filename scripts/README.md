@@ -24,7 +24,8 @@ scripts/
 │   └── release.py              # tag / list（绝不 push）
 ├── deploy/                     # 构建与部署辅助
 │   ├── build.py                # 执行构建命令（超时控制 + 输出采集）
-│   └── healthcheck.py          # URL / 进程 / 端口只读探测（不修改任何配置）
+│   ├── healthcheck.py          # URL / 进程 / 端口只读探测（不修改任何配置）
+│   └── migrate.py              # 工程迁移：部署 Zero 到其他项目实测（copy / link 双模式）
 └── knowledge/                  # 知识库读写
     ├── add_entry.py            # 条目入库（自动 frontmatter + sourceRun + 索引联动）
     └── update_index.py         # 索引维护（单条更新 / 全量重建）
