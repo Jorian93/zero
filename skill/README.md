@@ -37,6 +37,8 @@ skill/
 
 - 一个 Skill 只解决一类问题；步骤不超过 7 步，超过应拆分为多个 Skill。
 - Skill 只允许调用 `skill/index.json` 注册过的脚本（白名单制），不允许内联任意命令。
+- **自定义 Skill**：置于 `skill/custom/{id}.yaml`（重部署不被覆盖；`validate_skill.py`
+  会同时扫描根目录与 custom/；owner 可为动态发现的自定义 Agent id）。
 - 新增 / 修改 Skill 必须先通过 `scripts/lib/validate_skill.py` 校验，再更新 `index.json`：
 
 ```sh

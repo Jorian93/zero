@@ -10,6 +10,7 @@ scripts/
 ├── lib/                        # 公共库（被其他脚本导入使用）
 │   ├── zcommon.py              # 统一日志 zlog（四级 DEBUG/INFO/WARN/ERROR）+ 结果输出 zresult
 │   ├── zyaml.py                # 最小 YAML 子集解析器（零依赖，供 Skill 校验）
+│   ├── zagents.py              # Agent 动态注册发现（扫描 agent/ 与 agent/custom/ 的 frontmatter id）
 │   ├── score.py                # 100 分制评分汇总计算（六维度加权 + 门禁判定，单一事实源）
 │   ├── validate_skill.py       # Skill YAML 契约校验（必填字段 / owner / 脚本存在性）
 │   └── validate_run.py         # run.json 状态校验（字段 / 枚举 / 期望状态）

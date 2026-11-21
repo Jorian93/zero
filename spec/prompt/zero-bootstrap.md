@@ -15,7 +15,8 @@
 3. 创建运行工作区 .zero/runs/{runId}/（runId 格式 yyyyMMdd-HHmmss-分类-短码），
    并按 d:\workspace\code\zero\spec\protocol.md 维护 run.json。
 
-4. 按队列串行调度各 Agent：读取 d:\workspace\code\zero\agent\{角色}.md 扮演该角色，
+4. 按队列串行调度各 Agent：先列出 d:\workspace\code\zero\agent\ 与 agent\custom\ 下全部
+   可用 Agent（含自定义，以目录实际存在的定义文件为准），读取对应 {角色}.md 扮演该角色，
    依据 d:\workspace\code\zero\skill\{技能}.yaml 编排步骤；
    需要现实操作时用集成终端运行 d:\workspace\code\zero\scripts\ 下对应脚本
    （遵守脚本契约：命名参数、末行 JSON 结果、退出码、日志）。

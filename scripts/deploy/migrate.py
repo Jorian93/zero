@@ -24,6 +24,7 @@ import json
 import shutil
 import argparse
 import subprocess
+import tempfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib')))
 import zcommon  # noqa: E402
@@ -33,6 +34,11 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file_
 # 需要拷贝的框架目录与文件（运行态 .zero/、.git/、缓存一律不带）
 COPY_DIRS = ['agent', 'skill', 'scripts', 'knowledge', 'spec']
 COPY_FILES = ['README.md', '.gitattributes']
+# 重部署（--force）时保留的自定义扩展（相对部署根）：
+# 自定义 Agent（agent/custom/）、自定义 Skill（skill/custom/）、
+# 已沉淀知识库（knowledge/）、Skill 注册表（skill/index.json，含自定义注册项）
+PRESERVE_TREES = ['agent/custom', 'skill/custom', 'knowledge']
+PRESERVE_FILES = ['skill/index.json']
 
 
 def copy_ignore(directory, names):
@@ -46,14 +52,61 @@ def copy_ignore(directory, names):
     return ig
 
 
-def copy_framework(target_root, dest_name):
-    """拷贝框架目录与文件到 {target}/{dest-name}；返回 (部署根目录, 拷贝文件数)。
+def _snapshot_preserved(deploy_root, tmp_base):
+    """把重部署需保留的自定义扩展移到临时目录暂存。
 
-    注意：先清空已存在的部署目录（由 --force 把关），保证幂等覆盖。
+    返回 [(暂存路径, 相对路径)]；只移动存在的项，不存在的跳过。
+    """
+    saved = []
+    for rel in PRESERVE_TREES:
+        src = os.path.join(deploy_root, *rel.split('/'))
+        if os.path.isdir(src):
+            dst = os.path.join(tmp_base, *rel.split('/'))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(src, dst)
+            saved.append((dst, rel))
+    for rel in PRESERVE_FILES:
+        src = os.path.join(deploy_root, *rel.split('/'))
+        if os.path.isfile(src):
+            dst = os.path.join(tmp_base, *rel.split('/'))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.move(src, dst)
+            saved.append((dst, rel))
+    return saved
+
+
+def _restore_preserved(deploy_root, saved):
+    """把暂存的自定义扩展恢复回部署根（覆盖同名的新拷贝件）；返回恢复的相对路径列表。"""
+    restored = []
+    for tmp_path, rel in saved:
+        dst = os.path.join(deploy_root, *rel.split('/'))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        elif os.path.isfile(dst):
+            os.remove(dst)
+        shutil.move(tmp_path, dst)
+        restored.append(rel)
+    return restored
+
+
+def copy_framework(target_root, dest_name):
+    """拷贝框架目录与文件到 {target}/{dest-name}。
+
+    重部署（部署目录已存在，由 --force 把关）时：
+    先把自定义扩展（agent/custom、skill/custom、knowledge、skill/index.json）
+    暂存到临时目录，再清空重建并恢复——保证用户在目标项目里的自定义资产不丢失。
+
+    返回 (部署根目录, 拷贝文件数, 已保留的扩展相对路径列表)。
     """
     deploy_root = os.path.join(target_root, dest_name)
+    tmp_base = None
+    saved = []
     if os.path.isdir(deploy_root):
-        shutil.rmtree(deploy_root)
+        # 暂存自定义扩展 → 清空旧部署 → 稍后恢复
+        tmp_base = tempfile.mkdtemp(prefix='zero-migrate-')
+        saved = _snapshot_preserved(deploy_root, tmp_base)
+        shutil.rmtree(deploy_root, ignore_errors=True)
     os.makedirs(deploy_root, exist_ok=True)
     for d in COPY_DIRS:
         src = os.path.join(REPO_ROOT, d)
@@ -63,11 +116,16 @@ def copy_framework(target_root, dest_name):
         src = os.path.join(REPO_ROOT, f)
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(deploy_root, f))
+    restored = []
+    if saved:
+        restored = _restore_preserved(deploy_root, saved)
+    if tmp_base and os.path.isdir(tmp_base):
+        shutil.rmtree(tmp_base, ignore_errors=True)  # 清理临时目录（已 move 空）
     # 统计拷贝文件数（不含目录）
     count = 0
     for dirpath, _, files in os.walk(deploy_root):
         count += len(files)
-    return deploy_root, count
+    return deploy_root, count, restored
 
 
 def patch_paths(deploy_root):
@@ -201,8 +259,10 @@ def main():
             if os.path.exists(deploy_root) and not args.force:
                 zcommon.zlog('部署目录已存在（需要 --force 覆盖）: {}'.format(deploy_root), 'ERROR', args.run_dir)
                 zcommon.zresult(False, error='部署目录已存在: {}（需要 --force 覆盖）'.format(deploy_root), exit_code=2)
-            deploy_root, count = copy_framework(target, args.dest_name)
+            deploy_root, count, preserved = copy_framework(target, args.dest_name)
             zcommon.zlog('框架已拷贝: {}（{} 个文件）'.format(deploy_root, count), 'INFO', args.run_dir)
+            if preserved:
+                zcommon.zlog('重部署已保留自定义扩展: {}'.format(', '.join(preserved)), 'INFO', args.run_dir)
             patched = patch_paths(deploy_root)
             runs_dir, gi_note = ensure_runtime(target, args.skip_gitignore)
             verify = verify_deployed(deploy_root)
@@ -220,6 +280,7 @@ def main():
             zcommon.zresult(ok,
                             data={'mode': 'copy', 'target': target, 'deployPath': deploy_root,
                                   'copiedFiles': count, 'patchedFiles': patched,
+                                  'preserved': preserved,
                                   'runsDir': runs_dir, 'gitignore': gi_note,
                                   'verify': verify, 'bootstrap': bootstrap,
                                   'nextSteps': next_steps},

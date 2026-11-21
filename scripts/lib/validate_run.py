@@ -14,6 +14,7 @@ import argparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zcommon  # noqa: E402
+import zagents  # noqa: E402  Agent 动态注册发现（自定义 Agent 支持的关键）
 
 # 枚举定义（与 spec/protocol.md 保持一致）
 VALID_STATES = ['RECEIVED', 'CLASSIFIED', 'PLANNING', 'EXECUTING', 'TESTING', 'QUALITY_GATE',
@@ -23,8 +24,9 @@ VALID_CLASSIFICATIONS = ['FEATURE', 'BUGFIX', 'REFACTOR', 'TEST', 'DOCS',
 VALID_COMPLEXITY = ['S', 'M', 'L', 'XL']
 REQUIRED_FIELDS = ['runId', 'task', 'classification', 'complexity', 'queue',
                    'cursor', 'state', 'reworkCount', 'scores', 'artifacts']
-KNOWN_AGENTS = ['zero', 'analyst', 'planner', 'executor', 'tester', 'quality',
-                'general', 'git-operator', 'deploy-operator', 'knowledge-updater']
+# Agent 注册表：以 agent/ 目录动态发现为准（含 agent/custom/ 自定义）；
+# BUILTIN_AGENTS 仅作为目录缺失时的兜底，避免硬编码阻断自定义 Agent。
+KNOWN_AGENTS = zagents.BUILTIN_AGENTS
 
 
 def main():
@@ -32,6 +34,7 @@ def main():
     ap = argparse.ArgumentParser(description='Zero run.json 状态校验')
     ap.add_argument('--run-json', required=True, help='run.json 路径')
     ap.add_argument('--expect-state', default='', help='期望状态（可选；不匹配则报错）')
+    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agent/，含 custom/ 自动发现）')
     args = ap.parse_args()
 
     zcommon.init_log('validate-run')
@@ -41,6 +44,9 @@ def main():
         zcommon.zlog('校验 run.json: {}'.format(args.run_json), 'INFO')
         run = zcommon.load_json(args.run_json)
         errs = []
+        # 动态发现 Agent 注册表（自定义 Agent 无需改代码即可被识别）
+        agent_ids, agent_src = zagents.discover_agents(args.agent_dir or None)
+        zcommon.zlog('Agent 注册发现: {} 个（来源 {}）'.format(len(agent_ids), agent_src), 'DEBUG')
 
         # 必填字段
         for f in REQUIRED_FIELDS:
@@ -60,8 +66,8 @@ def main():
                 errs.append('queue 不能为空数组')
             else:
                 for a in queue:
-                    if a not in KNOWN_AGENTS:
-                        errs.append('queue 含未知 Agent: {}'.format(a))
+                    if a not in agent_ids:
+                        errs.append('queue 含未知 Agent: {}（以 agent/ 与 agent/custom/ 目录动态发现为准）'.format(a))
         if isinstance(run.get('cursor'), int) and run['cursor'] < 0:
             errs.append('cursor 不能为负数')
         # 期望状态

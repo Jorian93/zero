@@ -15,10 +15,11 @@ import argparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zcommon  # noqa: E402
 import zyaml  # noqa: E402
+import zagents  # noqa: E402  Agent 动态注册发现（自定义 Agent 支持的关键）
 
-# 已注册 Agent id 清单（与 agent/ 目录保持同步）
-KNOWN_AGENTS = ['zero', 'analyst', 'planner', 'executor', 'tester', 'quality',
-                'general', 'git-operator', 'deploy-operator', 'knowledge-updater']
+# 已注册 Agent id：以 agent/ 目录动态发现为准（含 agent/custom/ 自定义）；
+# BUILTIN_AGENTS 仅作兜底，避免硬编码阻断自定义 Agent 的 owner 声明。
+KNOWN_AGENTS = zagents.BUILTIN_AGENTS
 # Skill 必填字段
 REQUIRED_FIELDS = ['id', 'version', 'description', 'owners', 'trigger', 'params', 'steps',
                    'successCriteria', 'failurePolicy']
@@ -26,8 +27,11 @@ REQUIRED_FIELDS = ['id', 'version', 'description', 'owners', 'trigger', 'params'
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
-def validate_file(path):
-    """校验单个 Skill 文件，返回 (是否通过, 错误列表)。"""
+def validate_file(path, known_agents):
+    """校验单个 Skill 文件，返回 (是否通过, 错误列表)。
+
+    :param known_agents: 动态发现的 Agent id 列表（owners 校验依据）
+    """
     name = os.path.splitext(os.path.basename(path))[0]
     errs = []
     skill = None
@@ -44,8 +48,8 @@ def validate_file(path):
         owners = skill.get('owners')
         if isinstance(owners, list):
             for o in owners:
-                if o not in KNOWN_AGENTS:
-                    errs.append('未知 owner: {}'.format(o))
+                if o not in known_agents:
+                    errs.append('未知 owner: {}（以 agent/ 与 agent/custom/ 目录动态发现为准）'.format(o))
         steps = skill.get('steps')
         if isinstance(steps, list):
             for i, st in enumerate(steps, 1):
@@ -67,10 +71,14 @@ def main():
     ap = argparse.ArgumentParser(description='Zero Skill YAML 契约校验')
     ap.add_argument('--skill-file', default='', help='校验单个文件（为空则校验整个目录）')
     ap.add_argument('--skill-dir', default=os.path.join(REPO_ROOT, 'skill'), help='skill 目录')
+    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agent/，含 custom/ 自动发现）')
     ap.add_argument('--run-dir', default='', help='Run 工作区（写日志）')
     args = ap.parse_args()
 
     zcommon.init_log('validate-skill', args.run_dir)
+    # 动态发现 Agent 注册表（owners 校验依据；自定义 Agent 无需改代码即可被识别）
+    agent_ids, agent_src = zagents.discover_agents(args.agent_dir or None)
+    zcommon.zlog('Agent 注册发现: {} 个（来源 {}）'.format(len(agent_ids), agent_src), 'DEBUG', args.run_dir)
     try:
         if args.skill_file:
             if not os.path.isfile(args.skill_file):
@@ -79,8 +87,13 @@ def main():
         else:
             if not os.path.isdir(args.skill_dir):
                 zcommon.zresult(False, error='目录不存在: {}'.format(args.skill_dir), exit_code=2)
+            # 收集待校验文件：skill 根目录 + skill/custom/（自定义 Skill 约定目录）
             files = sorted(os.path.join(args.skill_dir, f)
                            for f in os.listdir(args.skill_dir) if f.endswith('.yaml'))
+            custom_dir = os.path.join(args.skill_dir, 'custom')
+            if os.path.isdir(custom_dir):
+                files += sorted(os.path.join(custom_dir, f)
+                                for f in os.listdir(custom_dir) if f.endswith('.yaml'))
         if not files:
             zcommon.zlog('未找到任何 .yaml 文件: {}'.format(args.skill_dir), 'WARN', args.run_dir)
             zcommon.zresult(False, error='未找到任何 .yaml 文件', exit_code=1)
@@ -90,7 +103,7 @@ def main():
         failed = 0
         for f in files:
             name = os.path.splitext(os.path.basename(f))[0]
-            ok, errs = validate_file(f)
+            ok, errs = validate_file(f, agent_ids)
             if ok:
                 zcommon.zlog('[{}] 校验通过'.format(name), 'INFO', args.run_dir)
             else:

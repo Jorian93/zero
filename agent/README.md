@@ -36,6 +36,50 @@
 - Agent 定义变更须升版本号，并在文件末尾「变更记录」登记。
 - 职责细则见 `spec/agents.md` §4。
 
+## 自定义 Agent（动态注册）
+
+系统**不维护硬编码 Agent 清单**：`scripts/lib/zagents.py` 扫描 `agent/`（含
+`agent/custom/`）下的 `.md` 定义文件，解析 frontmatter `id:` 动态发现可用 Agent。
+`validate_run.py`（run.json 的 queue）与 `validate_skill.py`（owners）均按动态发现校验，
+**新增自定义 Agent 无需改任何代码**。
+
+### 新增步骤
+
+1. 推荐（`migrate.py --force` 重部署不会被覆盖）：创建 `agent/custom/{id}.md`；
+   放 `agent/` 根目录亦可，但重部署时会随内置一起被主仓库版本覆盖。
+2. frontmatter 与内置 Agent 相同：`id / name / role / version / skills / outputs`。
+3. 正文按五节结构：角色 / 职责 / 工作流程 / 输出规范 / 边界（禁止事项）。
+4. Zero 装配队列时可直接引用自定义 id；Skill 的 `owners` 同样支持自定义 id。
+
+### 最小示例（agent/custom/sql-reviewer.md）
+
+```markdown
+---
+id: sql-reviewer
+name: SQL 审查员
+role: sql-reviewer
+version: 1.0.0
+skills: []
+outputs: ["03-execution/sql-review.md"]
+---
+# 角色
+专审 SQL 变更的正确性、索引影响与注入风险。
+# 职责
+1. 审查迁移脚本与查询语句；2. 输出问题清单与修复建议。
+# 工作流程 / # 输出规范 / # 边界（禁止事项）
+（按需补全）
+```
+
+### 验证
+
+```sh
+# Agent 是否被识别（DEBUG 日志输出发现数量与来源）
+python scripts/lib/validate_run.py --run-json <run.json>   # queue 含自定义 id 应通过
+python scripts/lib/validate_skill.py                       # owners 含自定义 id 应通过
+```
+
 ## 变更记录
 
+- 1.1.0（2026-11-21）：新增自定义 Agent 动态注册机制（zagents.py 发现 agent/ 与 agent/custom/）。
 - 1.0.0（2026-11-21）：初始版本，10 个 Agent 定义全部交付。
+

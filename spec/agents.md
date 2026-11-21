@@ -6,6 +6,8 @@ Zero 在 CLASSIFIED 阶段确定（分类, 复杂度）后：
 
 1. 选择队列模板（§3）→ 2. 按复杂度裁剪（S 合并分析+规划；XL 插阶段评审）→ 3. 绑定各 Agent 的 Skill
 → 4. 写入 `run.json` 的 `queue` 字段 → 逐个串行调度。
+5. 队列中的 Agent **以 agent/ 目录动态发现为准**（内置 + `agent/custom/` 自定义，
+   由 `scripts/lib/zagents.py` 解析 frontmatter id 注册）——新增自定义 Agent 无需改代码。
 
 Agent 间不直接通信：上游产出工件 + frontmatter，下游读取后开工（见 `protocol.md`）。
 

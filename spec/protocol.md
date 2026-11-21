@@ -46,6 +46,7 @@ logs/                    # 脚本日志 + batch-search.json 等中间产物
 ```
 
 字段校验由 `scripts/lib/validate_run.py` 完成（必填字段、枚举、queue 合法性、期望状态）。
+queue 中的 Agent 以 `agent/` 目录**动态发现**为准（内置 + `agent/custom/` 自定义，见 `scripts/lib/zagents.py`）。
 
 **状态枚举**：RECEIVED / CLASSIFIED / PLANNING / EXECUTING / TESTING / QUALITY_GATE / FIX_LOOP / REWORK / CLOSING / KNOWLEDGE / ARCHIVED / ABORTED
 **分类枚举**：FEATURE / BUGFIX / REFACTOR / TEST / DOCS / OPS_GIT / OPS_DEPLOY / RESEARCH / GENERAL
