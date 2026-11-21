@@ -1,0 +1,20 @@
+# 知识沉淀入库
+id: knowledge-capture
+version: 1.0.0
+description: 任务后知识沉淀入库并更新索引
+owners: [knowledge-updater]
+trigger: KNOWLEDGE 阶段
+params:
+  entriesJson:
+    type: string
+    required: true
+    description: 候选条目 JSON 文件路径（数组：type/title/body/tags）
+steps:
+  - name: 入库
+    script: scripts/knowledge/add_entry.py
+    args: "--entry-json {entriesJson} --source-run {runId} --knowledge-dir knowledge"
+  - name: 重建索引
+    script: scripts/knowledge/update_index.py
+    args: "--knowledge-dir knowledge -Rebuild"
+successCriteria: index.json 已更新且每条新条目含 sourceRun
+failurePolicy: fallback(仅记录 06-knowledge.md，不入库)

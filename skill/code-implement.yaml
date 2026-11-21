@@ -1,0 +1,20 @@
+# 代码实现通用流程
+id: code-implement
+version: 1.0.0
+description: 执行员按步骤实现目标的通用流程
+owners: [executor]
+trigger: 每个执行步骤开始时
+params:
+  stepId:
+    type: string
+    required: true
+    description: 当前执行的步骤 id
+steps:
+  - name: 状态校验
+    script: scripts/lib/validate_run.py
+    args: "--run-json {runDir}/run.json --expect-state EXECUTING"
+  - name: 实现与自检
+    script: null
+    note: 按项目技术栈实现；自检含语法检查/编译/最小运行验证，结果写入 03-execution/step-NN.md
+successCriteria: 改动仅限计划内文件且自检通过，step-NN.md 已产出
+failurePolicy: retry(1) 后 fallback(标记 BLOCKED 上报 Zero)

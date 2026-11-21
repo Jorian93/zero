@@ -1,0 +1,24 @@
+# 质量评审与打分
+id: quality-review
+version: 1.0.0
+description: 六维度证据化评分并汇总门禁结论
+owners: [quality, zero]
+trigger: QUALITY_GATE 阶段
+params:
+  profile:
+    type: string
+    default: "dev"
+    description: 评分权重 profile
+  dimensionsJson:
+    type: string
+    required: true
+    description: 各维度得分与证据的 JSON 文件路径
+steps:
+  - name: 汇总评分
+    script: scripts/lib/score.py
+    args: "--dimensions-json {dimensionsJson} --profile {profile} --run-dir {runDir}"
+  - name: 生成报告
+    script: scripts/quality/quality_report.py
+    args: "--run-dir {runDir} --dimensions-json {dimensionsJson} --profile {profile}"
+successCriteria: 05-quality-report.json 生成且 total 与 result 由脚本计算
+failurePolicy: abort(评分证据不足时要求质量员补证)

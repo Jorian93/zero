@@ -1,0 +1,20 @@
+# 任务分类与复杂度评估（Zero 专用）
+id: task-classification
+version: 1.0.0
+description: 判定任务分类与复杂度，产出 Agent 队列装配建议
+owners: [zero]
+trigger: 收到新任务的 RECEIVED 阶段
+params:
+  taskText:
+    type: string
+    required: true
+    description: 任务原文
+steps:
+  - name: 关键词与意图识别
+    script: scripts/search/batch_search.py
+    args: "--queries {autoKeywords} --scope code,docs,knowledge --max-per-query 10 --run-dir {runDir}"
+  - name: 分类判定
+    script: null
+    note: 由 Zero 依据 agent/zero.md 的分类表与队列模板判定，产出 classification/complexity/queue
+successCriteria: 得到唯一分类（9 类之一）与复杂度（S/M/L/XL）及裁剪后的队列
+failurePolicy: fallback(GENERAL 分类与 M 队列，并向用户确认)

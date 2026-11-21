@@ -1,0 +1,24 @@
+# 构建与部署流程（只读探测，不改端口配置）
+id: deploy-ops
+version: 1.0.0
+description: 构建执行与健康检查流程
+owners: [deploy-operator]
+trigger: 队列含部署操作员且到达其节点
+params:
+  buildCommand:
+    type: string
+    default: "auto"
+    description: 构建命令，auto 表示从项目脚本探测
+  healthUrl:
+    type: string
+    default: ""
+    description: 健康检查 URL（可选）
+steps:
+  - name: 构建
+    script: scripts/deploy/build.py
+    args: "--build-command {buildCommand} --working-dir {repo} --run-dir {runDir}"
+  - name: 健康检查
+    script: scripts/deploy/healthcheck.py
+    args: "--url {healthUrl} --run-dir {runDir}"
+successCriteria: 构建成功且健康检查通过（或明确列出未通过项）
+failurePolicy: retry(1) 后 abort(上报 Zero)

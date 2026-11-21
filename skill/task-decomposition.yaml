@@ -1,0 +1,24 @@
+# 小目标分解与计划编排
+id: task-decomposition
+version: 1.0.0
+description: 将任务分解为 SMART 小目标与可验收步骤
+owners: [planner]
+trigger: PLANNING 阶段
+params:
+  maxGoals:
+    type: int
+    default: 9
+    description: 小目标数量上限
+  maxSteps:
+    type: int
+    default: 20
+    description: 步骤数量上限
+steps:
+  - name: 状态校验
+    script: scripts/lib/validate_run.py
+    args: "--run-json {runDir}/run.json --expect-state PLANNING"
+  - name: 目标分解
+    script: null
+    note: 由规划员依据 01-analysis.md 分解 goals 与 steps，写入 02-plan.md
+successCriteria: goals 数量在 3 到 maxGoals 之间且每个 goal 均含 acceptance，steps 均指定 owner 与 acceptance
+failurePolicy: fallback(退回分析员补充信息缺口)

@@ -1,0 +1,11 @@
+# Zero 系统忽略规则
+# .zero/ 为运行态（任务工件与日志），不入版本库
+.zero/
+# 通用日志文件
+*.log
+# Python 编译缓存
+__pycache__/
+*.pyc
+# 探针/临时文件
+.probe.txt
+*.tmp

@@ -1,0 +1,57 @@
+# Zero — 外挂式多 Agent 任务增强系统（VS Code Copilot）
+
+Zero 是一个运行在 VS Code Copilot Chat 中的外挂式多 Agent 协作系统：以 **Zero 协调器** 为核心，按任务分类**动态规划 Agent 队列**（任务分析员、任务规划员、执行员、测试员、质量员、Git 操作员、部署操作员、知识库更新员、通用 Agent），将任务分解为可执行的小目标并逐步完成，以 **100 分制质量评分** 作为阶段门禁，任务完成后由知识库更新员把经验**沉淀到本地知识库**，形成越用越聪明的增强闭环。
+
+## 设计原则
+
+1. **外挂无侵入**：不安装服务、不监听端口、不修改 VS Code / 项目默认配置；一切通过「文件 + 终端脚本」驱动。
+2. **文件即接口**：Agent 定义、Skill、交接工件、评分报告、知识条目全部是结构化文件，Copilot 可直接读写。
+3. **动态装配**：Zero 按任务分类 × 复杂度选择队列模板；任务不同，Agent 队列不同。
+4. **证据驱动**：每一步产出可核查的工件与日志，评分必须附证据（文件:行号 / 测试输出 / 日志路径）。
+5. **安全优先**：危险操作（force push、删除、发布）必须二次确认；脚本禁止修改端口等默认配置。
+
+## 目录结构
+
+| 目录 | 用途 |
+|---|---|
+| `agent/` | Agent 角色定义（Markdown + frontmatter）：Zero 协调器 + 9 个任务 Agent |
+| `skill/` | Skill 能力定义（YAML）：触发条件、参数、步骤、调用的脚本、成功判据 |
+| `scripts/` | 现实操作脚本层（Python 3.8+）：批量搜索、评分计算、Git/部署辅助、知识库读写 |
+| `knowledge/` | 本地知识库：模式(patterns)、决策(decisions)、任务复盘(tasks)与索引 |
+| `spec/` | 规范与方案：架构、Agent 清单、协议、评分细则、Skill/Script 契约、实施计划 |
+| `.zero/runs/` | 运行态（自动生成，不入库）：每次任务的工件、日志与状态，支持断点续跑 |
+
+## 快速开始（在 Copilot Chat 中引导 Zero）
+
+1. 打开 VS Code Copilot Chat（Agent 模式效果最佳）。
+2. 粘贴引导词（完整版见 `spec/prompt/zero-bootstrap.md`）：
+
+   ```text
+   你是 Zero 协调器。请读取 d:\workspace\code\zero\agent\zero.md 并按其协议接管以下任务：
+   <在此粘贴你的任务描述>
+   ```
+
+3. Zero 将依次执行：任务分类 → 公布 Agent 队列 → 逐步执行并落盘工件 → 100 分制质量评分 → 知识沉淀与归档。
+
+## 核心流程
+
+```text
+任务 → 分类(FEATURE/BUGFIX/REFACTOR/TEST/DOCS/OPS_GIT/OPS_DEPLOY/RESEARCH/GENERAL)
+     → 复杂度(S/M/L/XL) → 动态装配 Agent 队列
+     → 分析(批量并行搜索) → 规划(小目标分解) → 执行(Skill 调用 Script) → 测试
+     → 质量门禁(≥85 通过 / 70–84 修复复审 / <70 重工) → Git/部署(可选) → 知识沉淀 → 归档
+```
+
+## 文档导航
+
+- `spec/architecture.md` — 总体架构与运行机制
+- `spec/agents.md` — Agent 清单、职责细则与队列模板
+- `spec/protocol.md` — 运行工作区、状态机与交接协议
+- `spec/quality-scoring.md` — 100 分制评分细则与门禁规则
+- `spec/skill-script.md` — Skill 与 Script 契约及首批清单
+- `spec/implementation-plan.md` — 分阶段实施计划与验收标准
+
+## 版本
+
+- v1.0.0（2026-11-21）：首个完整版本——目录脚手架、10 个 Agent 定义、10 个 Skill、
+  15 个基础脚本（批量搜索/评分/校验/知识库/Git/部署）、六篇 spec 规范与 Copilot 引导词。

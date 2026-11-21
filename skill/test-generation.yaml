@@ -1,0 +1,24 @@
+# 测试用例生成与执行
+id: test-generation
+version: 1.0.0
+description: 依据验收标准设计并真实执行测试用例
+owners: [tester]
+trigger: TESTING 阶段
+params:
+  framework:
+    type: string
+    default: "auto"
+    description: 项目既有测试框架，auto 表示自动探测
+  kinds:
+    type: string
+    default: "normal,boundary,exception"
+    description: 用例类型，逗号分隔
+steps:
+  - name: 状态校验
+    script: scripts/lib/validate_run.py
+    args: "--run-json {runDir}/run.json --expect-state TESTING"
+  - name: 用例执行
+    script: null
+    note: 优先复用项目测试命令；无框架时用脚本级验证并在报告注明局限
+successCriteria: 全部用例真实执行且有 status，04-test-report.md 与 test-cases.json 已产出
+failurePolicy: fallback(标注 skip 与原因，交质量员裁量)

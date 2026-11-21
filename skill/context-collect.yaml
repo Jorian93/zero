@@ -1,0 +1,24 @@
+# 上下文与依赖收集
+id: context-collect
+version: 1.0.0
+description: 围绕任务主题收集模块、配置、文档与相关历史知识
+owners: [analyst, general]
+trigger: 分析报告需要系统化上下文时
+params:
+  topics:
+    type: array
+    required: true
+    description: 需要收集的主题列表
+  maxPerQuery:
+    type: int
+    default: 15
+    description: 每主题命中上限
+steps:
+  - name: 并行检索
+    script: scripts/search/batch_search.py
+    args: "--queries {topics} --scope code,docs,knowledge --max-per-query {maxPerQuery} --run-dir {runDir}"
+  - name: 汇总摘要
+    script: scripts/search/summarize.py
+    args: "--input-json {runDir}/logs/batch-search.json --out-md {runDir}/01-analysis-evidence.md"
+successCriteria: 每个主题均有命中统计与证据引用，摘要文件生成
+failurePolicy: retry(1) 后 fallback(串行逐主题搜索)

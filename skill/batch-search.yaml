@@ -1,0 +1,28 @@
+# 批量并行搜索：任务识别与资料收集提速
+id: batch-search
+version: 1.0.0
+description: 并行批量检索代码库/文档/知识库，产出带证据的资料摘要
+owners: [analyst, general, zero]
+trigger: 分析阶段需要任务识别与资料收集时
+params:
+  queries:
+    type: array
+    required: true
+    description: 检索词列表（3-8 条为宜）
+  scope:
+    type: string
+    default: "code,docs,knowledge"
+    description: 检索范围，逗号分隔
+  maxPerQuery:
+    type: int
+    default: 20
+    description: 每查询每范围的命中上限
+steps:
+  - name: 并行检索
+    script: scripts/search/batch_search.py
+    args: "--queries {queries} --scope {scope} --max-per-query {maxPerQuery} --run-dir {runDir}"
+  - name: 汇总摘要
+    script: scripts/search/summarize.py
+    args: "--input-json {runDir}/logs/batch-search.json --out-md {runDir}/01-analysis-evidence.md"
+successCriteria: 生成摘要文件且每条查询有命中统计与证据引用
+failurePolicy: retry(1) 后 fallback(降级为逐条串行搜索)

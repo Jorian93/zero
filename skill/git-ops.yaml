@@ -1,0 +1,31 @@
+# Git 操作流程
+id: git-ops
+version: 1.0.0
+description: 分支/提交/标签等仓库操作流程（危险操作需确认）
+owners: [git-operator]
+trigger: 队列含 Git 操作员且到达其节点
+params:
+  action:
+    type: string
+    required: true
+    description: 要执行的操作
+  branchName:
+    type: string
+    default: ""
+    description: 分支名，命名 {type}/{runId 短码}
+  message:
+    type: string
+    default: ""
+    description: 提交信息，格式 [runId] goal: 摘要
+steps:
+  - name: 分支管理
+    script: scripts/git/branch.py
+    args: "--repo {repo} --action {action} --name {branchName} --run-dir {runDir}"
+  - name: 提交
+    script: scripts/git/commit.py
+    args: "--repo {repo} --message {message} --files {files} --run-dir {runDir}"
+  - name: 标签（可选）
+    script: scripts/git/release.py
+    args: "--repo {repo} --action tag --name {tagName} --run-dir {runDir}"
+successCriteria: git 操作全部成功且记录写入 03-execution/git-ops.md
+failurePolicy: abort(冲突或失败上报 Zero)

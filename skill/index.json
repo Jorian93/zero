@@ -1,0 +1,12 @@
+[
+  { "id": "task-classification", "version": "1.0.0", "owners": ["zero"], "entry": null, "updated": "2026-11-21" },
+  { "id": "batch-search", "version": "1.0.0", "owners": ["analyst", "general", "zero"], "entry": "scripts/search/batch_search.py", "updated": "2026-11-21" },
+  { "id": "context-collect", "version": "1.0.0", "owners": ["analyst", "general"], "entry": "scripts/search/batch_search.py", "updated": "2026-11-21" },
+  { "id": "task-decomposition", "version": "1.0.0", "owners": ["planner"], "entry": null, "updated": "2026-11-21" },
+  { "id": "code-implement", "version": "1.0.0", "owners": ["executor"], "entry": null, "updated": "2026-11-21" },
+  { "id": "test-generation", "version": "1.0.0", "owners": ["tester"], "entry": null, "updated": "2026-11-21" },
+  { "id": "quality-review", "version": "1.0.0", "owners": ["quality", "zero"], "entry": "scripts/lib/score.py", "updated": "2026-11-21" },
+  { "id": "git-ops", "version": "1.0.0", "owners": ["git-operator"], "entry": "scripts/git/branch.py", "updated": "2026-11-21" },
+  { "id": "deploy-ops", "version": "1.0.0", "owners": ["deploy-operator"], "entry": "scripts/deploy/build.py", "updated": "2026-11-21" },
+  { "id": "knowledge-capture", "version": "1.0.0", "owners": ["knowledge-updater"], "entry": "scripts/knowledge/add_entry.py", "updated": "2026-11-21" }
+]
