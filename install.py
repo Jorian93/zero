@@ -20,18 +20,59 @@ Zero 系统安装工具：把 Zero 多 Agent 框架安装到用户项目（或�
     python install.py --target <项目> --mode link       # 零拷贝引用模式
     python install.py --target <项目> --force           # 覆盖重装（保留自定义资产）
     python install.py --target <项目> --uninstall --force   # 卸载
+
+网络安装（单文件运行，无需先克隆仓库）：
+    # Windows PowerShell
+    Invoke-WebRequest https://raw.githubusercontent.com/<user>/zero/main/install.py -OutFile install.py
+    python install.py --target <项目> --source https://github.com/<user>/zero.git
+    # Linux / macOS
+    curl -fsSL https://raw.githubusercontent.com/<user>/zero/main/install.py -o install.py
+    python install.py --target <项目> --source https://github.com/<user>/zero.git
 """
 import sys
 import os
 import json
 import shutil
+import datetime
 import tempfile
 import argparse
 import subprocess
 
-HERE = os.path.dirname(os.path.abspath(__file__))  # Zero 仓库根（install.py 所在）
-sys.path.insert(0, os.path.join(HERE, 'scripts', 'lib'))
-import zcommon  # noqa: E402
+HERE = os.path.dirname(os.path.abspath(__file__))  # Zero 源根（默认 install.py 所在目录；--source 可覆盖）
+
+# —— 安装器自带轻量日志与结果输出（契约与 scripts 一致：stderr 日志 + stdout 末行 JSON）——
+# 独立实现（不导入 scripts/lib/zcommon），使本文件可单独下载到任意机器运行（网络安装场景）。
+# 控制台编码保护：强制 UTF-8，避免中文乱码（Python >= 3.7）
+if hasattr(sys.stdout, 'reconfigure'):
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
+
+
+def zlog(msg, level='INFO', run_dir=''):
+    """安装器日志：[时间][级别][install] 消息 → stderr；提供 run_dir 时同步写 {run_dir}/logs/。"""
+    line = '[{}] [{}] [install] {}'.format(
+        datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S'), level, msg)
+    print(line, file=sys.stderr, flush=True)
+    try:
+        if run_dir and os.path.isdir(run_dir):
+            d = os.path.join(run_dir, 'logs')
+            os.makedirs(d, exist_ok=True)
+            fn = os.path.join(d, 'install-{}.log'.format(datetime.datetime.now().strftime('%Y%m%d')))
+            with open(fn, 'a', encoding='utf-8') as f:
+                f.write(line + '\n')
+    except OSError:
+        pass  # 日志写文件失败不阻断安装
+
+
+def zresult(ok, data=None, error=None, exit_code=None):
+    """安装器结果输出：stdout 末行 JSON（{ok, data, error, logs}）；exit_code 非 None 时退出。"""
+    print(json.dumps({'ok': bool(ok), 'data': data, 'error': error, 'logs': []},
+                     ensure_ascii=False, separators=(',', ':')), flush=True)
+    if exit_code is not None:
+        sys.exit(exit_code)
 
 # .zero 内放置的运行时目录（.git/.zero/__pycache__ 等由 copy_ignore 排除）
 RUNTIME_DIRS = ['agents', 'skills', 'scripts', 'hooks', 'plugins', 'knowledge', 'spec']
@@ -170,9 +211,9 @@ def install_local(target):
     count = 0
     for dirpath, _, files in os.walk(zero_dir):
         count += len(files)
-    zcommon.zlog('Zero 已安装到 {}（{} 个文件）'.format(zero_dir, count), 'INFO')
+    zlog('Zero 已安装到 {}（{} 个文件）'.format(zero_dir, count), 'INFO')
     if restored:
-        zcommon.zlog('重装保留自定义资产: {}'.format(', '.join(restored)), 'INFO')
+        zlog('重装保留自定义资产: {}'.format(', '.join(restored)), 'INFO')
     # 路径改写 + 引导词副本（便于发现）
     patched = patch_paths(zero_dir)
     bootstrap = os.path.join(zero_dir, 'spec', 'prompt', 'zero-bootstrap.md')
@@ -234,6 +275,8 @@ def main():
     """命令行入口：参数校验 → 安装/链接/卸载 → 自检 → 输出结果与下一步指引。"""
     ap = argparse.ArgumentParser(description='Zero 系统安装工具（生成项目 .zero 运行时）')
     ap.add_argument('--target', default='', help='目标目录（默认：当前目录）')
+    ap.add_argument('--source', default='',
+                    help='Zero 源：git 仓库 URL（网络安装）或本地仓库路径；默认 install.py 所在目录')
     ap.add_argument('--mode', default='local', choices=['local', 'link'],
                     help='local=完整安装 .zero（默认）；link=零拷贝引用本仓库')
     ap.add_argument('--force', action='store_true',
@@ -243,46 +286,70 @@ def main():
     ap.add_argument('--run-dir', default='', help='Run 工作区（写日志）')
     args = ap.parse_args()
 
-    zcommon.init_log('install', args.run_dir)
+    # —— 源解析：默认本目录；--source 支持 git URL（网络安装）或本地仓库路径 ——
+    global HERE
+    clone_dir = None
+    if args.source:
+        if '://' in args.source or args.source.startswith('git@'):
+            # 网络安装：git clone --depth 1 到临时目录作为源根
+            if not shutil.which('git'):
+                zresult(False, error='网络安装需要 git（环境中未找到）', exit_code=3)
+            clone_dir = tempfile.mkdtemp(prefix='zero-src-')
+            zlog('从网络克隆 Zero 源仓库: {}'.format(args.source), 'INFO', args.run_dir)
+            r = subprocess.run(['git', 'clone', '--depth', '1', args.source, clone_dir],
+                               capture_output=True, text=True, encoding='utf-8', errors='replace')
+            if r.returncode != 0:
+                zlog('克隆失败: {}'.format((r.stderr or '').strip()[:300]), 'ERROR', args.run_dir)
+                zresult(False, error='克隆源仓库失败: {}'.format(args.source), exit_code=3)
+            HERE = clone_dir
+        elif os.path.isdir(args.source):
+            # 本地源：直接指向给定仓库目录
+            HERE = os.path.abspath(args.source)
+        else:
+            zresult(False, error='无效的 --source（须为 git URL 或存在的目录）: {}'.format(args.source), exit_code=2)
+    elif not os.path.isdir(os.path.join(HERE, 'agents')):
+        # 单文件下载运行且未指定源：本目录不是 Zero 仓库
+        zresult(False, error='当前目录不是 Zero 仓库；网络安装请加 --source <git-url>', exit_code=3)
+
     try:
         target = os.path.abspath(args.target or os.getcwd())
         # 参数校验：目标必须存在、是目录、且不能是 Zero 仓库自身
         if not os.path.isdir(target):
-            zcommon.zlog('目标目录不存在: {}'.format(target), 'ERROR', args.run_dir)
-            zcommon.zresult(False, error='目标目录不存在: {}'.format(target), exit_code=2)
+            zlog('目标目录不存在: {}'.format(target), 'ERROR', args.run_dir)
+            zresult(False, error='目标目录不存在: {}'.format(target), exit_code=2)
         if os.path.normcase(target) == os.path.normcase(HERE):
-            zcommon.zlog('目标不能是 Zero 仓库自身', 'ERROR', args.run_dir)
-            zcommon.zresult(False, error='目标不能是 Zero 仓库自身', exit_code=2)
+            zlog('目标不能是 Zero 仓库自身', 'ERROR', args.run_dir)
+            zresult(False, error='目标不能是 Zero 仓库自身', exit_code=2)
 
         # —— 卸载分支（危险操作：必须 --force 显式确认）——
         if args.uninstall:
             if not args.force:
-                zcommon.zlog('卸载需要 --force 确认（将删除 {} 的 .zero 与引导词）'.format(target),
+                zlog('卸载需要 --force 确认（将删除 {} 的 .zero 与引导词）'.format(target),
                              'ERROR', args.run_dir)
-                zcommon.zresult(False, error='卸载需要 --force 确认', exit_code=2)
+                zresult(False, error='卸载需要 --force 确认', exit_code=2)
             removed = uninstall(target)
             if not removed:
-                zcommon.zlog('未发现可卸载内容: {}'.format(target), 'WARN', args.run_dir)
-                zcommon.zresult(False, error='未发现可卸载内容（.zero / zero-bootstrap.md 均不存在）',
+                zlog('未发现可卸载内容: {}'.format(target), 'WARN', args.run_dir)
+                zresult(False, error='未发现可卸载内容（.zero / zero-bootstrap.md 均不存在）',
                                 exit_code=1)
-            zcommon.zlog('已卸载: {}'.format(', '.join(removed)), 'INFO', args.run_dir)
-            zcommon.zresult(True, data={'uninstalled': removed, 'target': target,
+            zlog('已卸载: {}'.format(', '.join(removed)), 'INFO', args.run_dir)
+            zresult(True, data={'uninstalled': removed, 'target': target,
                                         'note': '.gitignore 运行态条目已保留（无害，可手动清理）'},
                             exit_code=0)
 
-        zcommon.zlog('安装开始: mode={}, target={}'.format(args.mode, target), 'INFO', args.run_dir)
+        zlog('安装开始: mode={}, target={}'.format(args.mode, target), 'INFO', args.run_dir)
 
         if args.mode == 'local':
             # —— local 模式：生成 .zero 完整运行时 ——
             if os.path.isdir(os.path.join(target, '.zero')) and not args.force:
-                zcommon.zlog('目标已存在 .zero 目录（重装需 --force）', 'ERROR', args.run_dir)
-                zcommon.zresult(False, error='目标已存在 .zero 目录（重装需 --force，自定义资产会保留）',
+                zlog('目标已存在 .zero 目录（重装需 --force）', 'ERROR', args.run_dir)
+                zresult(False, error='目标已存在 .zero 目录（重装需 --force，自定义资产会保留）',
                                 exit_code=2)
             info = install_local(target)
             runs_dir, gi_note = ensure_runtime(target, args.skip_gitignore)
             verify = verify_installed(info['zeroDir'])
             ok = verify['compileOk'] and verify['skillCheck']
-            zcommon.zlog('安装自检: compileOk={}, skillCheck={} ({})'.format(
+            zlog('安装自检: compileOk={}, skillCheck={} ({})'.format(
                 verify['compileOk'], verify['skillCheck'], verify['skillSummary']),
                 'INFO' if ok else 'ERROR', args.run_dir)
             next_steps = [
@@ -292,7 +359,7 @@ def main():
                     os.path.join(info['zeroDir'], 'scripts', 'search', 'batch_search.py'), target),
                 '自定义扩展放 .zero/agents/custom、.zero/skills/custom、.zero/plugins（重装保留）',
             ]
-            zcommon.zresult(ok,
+            zresult(ok,
                             data={'mode': 'local', 'target': target,
                                   'zeroDir': info['zeroDir'], 'copiedFiles': info['copiedFiles'],
                                   'patchedFiles': info['patchedFiles'], 'preserved': info['preserved'],
@@ -305,25 +372,29 @@ def main():
             # —— link 模式：引导词 + 运行态（脚本引用本仓库绝对路径）——
             bootstrap = os.path.join(target, 'zero-bootstrap.md')
             if os.path.isfile(bootstrap) and not args.force:
-                zcommon.zresult(False, error='引导词已存在: {}（--force 覆盖）'.format(bootstrap), exit_code=2)
+                zresult(False, error='引导词已存在: {}（--force 覆盖）'.format(bootstrap), exit_code=2)
             src = os.path.join(HERE, 'spec', 'prompt', 'zero-bootstrap.md')
             if not os.path.isfile(src):
-                zcommon.zresult(False, error='本仓库缺少引导词文件', exit_code=3)
+                zresult(False, error='本仓库缺少引导词文件', exit_code=3)
             shutil.copy2(src, bootstrap)
             runs_dir, gi_note = ensure_runtime(target, args.skip_gitignore)
-            zcommon.zlog('link 模式完成: 引导词={}'.format(bootstrap), 'INFO', args.run_dir)
+            zlog('link 模式完成: 引导词={}'.format(bootstrap), 'INFO', args.run_dir)
             next_steps = [
                 '把 {} 的内容粘贴到 Copilot Chat / Cline 并附上任务描述'.format(bootstrap),
                 '批量搜索示例: python "{}" --queries "test" --workspace-root "{}"'.format(
                     os.path.join(HERE, 'scripts', 'search', 'batch_search.py'), target),
                 '知识库集中在本仓库沉淀，多项目共享',
             ]
-            zcommon.zresult(True, data={'mode': 'link', 'target': target, 'bootstrap': bootstrap,
+            zresult(True, data={'mode': 'link', 'target': target, 'bootstrap': bootstrap,
                                         'runsDir': runs_dir, 'gitignore': gi_note,
                                         'zeroHome': HERE, 'nextSteps': next_steps}, exit_code=0)
     except Exception as e:  # noqa: BLE001
-        zcommon.zlog('安装失败: {}'.format(e), 'ERROR', args.run_dir)
-        zcommon.zresult(False, error=str(e), exit_code=1)
+        zlog('安装失败: {}'.format(e), 'ERROR', args.run_dir)
+        zresult(False, error=str(e), exit_code=1)
+    finally:
+        # 清理网络克隆的临时源目录
+        if clone_dir and os.path.isdir(clone_dir):
+            shutil.rmtree(clone_dir, ignore_errors=True)
 
 
 if __name__ == '__main__':

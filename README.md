@@ -25,13 +25,31 @@ Zero 是一个运行在 VS Code Copilot Chat 中的外挂式多 Agent 协作系�
 | `install.py` | 安装工具：把 Zero 安装到其他项目，生成 `.zero/` 完整运行时 |
 | `.zero/runs/` | 运行态（自动生成，不入库）：每次任务的工件、日志与状态，支持断点续跑 |
 
-## 安装到你的项目（一条命令）
+## 安装到你的项目
+
+**方式一：网络安装（推荐，无需先克隆仓库）**
+
+```powershell
+# Windows（PowerShell）：下载单文件安装器，从 GitHub 拉取源安装
+Invoke-WebRequest https://raw.githubusercontent.com/jorian93/zero/main/install.py -OutFile install.py
+python install.py --target d:\workspace\code\你的项目 --source https://github.com/jorian93/zero.git
+```
 
 ```sh
-# 在 Zero 仓库执行：把系统安装到目标项目（生成 {项目}/.zero 完整运行时 + 引导词）
-python d:\workspace\code\zero\install.py --target d:\workspace\code\你的项目
-# 其他选项：--mode link（零拷贝引用） / --force（重装并保留自定义资产） / --uninstall --force（卸载）
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/jorian93/zero/main/install.py -o install.py
+python install.py --target /path/to/project --source https://github.com/jorian93/zero.git
 ```
+
+**方式二：克隆后本地安装**
+
+```sh
+git clone https://github.com/jorian93/zero.git
+python zero/install.py --target <你的项目>          # 生成 {项目}/.zero 完整运行时 + 引导词
+```
+
+其他选项：`--mode link`（零拷贝引用仓库）/ `--force`（重装并保留自定义资产）/ `--uninstall --force`（卸载）。
+安装器为**自包含单文件**（自检含编译 + Skill 契约校验），下载后单独运行只需 git + python。
 
 ## 快速开始（在 Copilot Chat / Cline 中引导 Zero）
 

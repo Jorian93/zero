@@ -141,6 +141,13 @@ python <Zero仓库>/install.py --target <项目路径> --force       # 重装（
 python <Zero仓库>/install.py --target <项目路径> --uninstall --force   # 卸载
 ```
 
+**网络安装（单文件自包含，无需先克隆）**：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jorian93/zero/main/install.py -o install.py
+python install.py --target <项目> --source https://github.com/jorian93/zero.git
+```
+
 - local 模式生成 `{项目}/.zero/`（agents/skills/scripts/hooks/plugins/knowledge/spec + 引导词 + runs），
   自动改写引导词路径、安装后自检（编译 + Skill 契约校验含插件发现）；
 - 重装保留：`agents/custom`、`skills/custom`、`hooks/custom`、`plugins`、`knowledge`、`skills/index.json`；
