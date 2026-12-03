@@ -1,4 +1,4 @@
-# skill/ — Skill 能力定义
+# skills/ — Skill 能力定义
 
 Skill = Agent 的可复用能力：声明「何时用、需要什么参数、按哪些步骤调用哪些脚本、成功标准是什么」。
 Skill 本身不含实现逻辑，现实操作全部委托给 `scripts/` 下的脚本执行。
@@ -6,7 +6,7 @@ Skill 本身不含实现逻辑，现实操作全部委托给 `scripts/` 下的�
 ## 文件清单（v1.0.0 已交付）
 
 ```text
-skill/
+skills/
 ├── task-classification.yaml   # 任务分类与复杂度评估（Zero 专用）
 ├── batch-search.yaml          # 批量并行搜索：任务识别与资料收集提速
 ├── context-collect.yaml       # 上下文与依赖收集（分析员 / 通用）
@@ -36,9 +36,11 @@ skill/
 ## 约定
 
 - 一个 Skill 只解决一类问题；步骤不超过 7 步，超过应拆分为多个 Skill。
-- Skill 只允许调用 `skill/index.json` 注册过的脚本（白名单制），不允许内联任意命令。
-- **自定义 Skill**：置于 `skill/custom/{id}.yaml`（重部署不被覆盖；`validate_skill.py`
+- Skill 只允许调用 `skills/index.json` 注册过的脚本（白名单制），不允许内联任意命令。
+- **自定义 Skill**：置于 `skills/custom/{id}.yaml`（重部署不被覆盖；`validate_skill.py`
   会同时扫描根目录与 custom/；owner 可为动态发现的自定义 Agent id）。
+- **插件 Skill**：`plugins/{name}/skills/*.yaml` 同样被 `validate_skill.py` 自动扫描校验，
+  零配置接入（见 plugins/README.md）。
 - 新增 / 修改 Skill 必须先通过 `scripts/lib/validate_skill.py` 校验，再更新 `index.json`：
 
 ```sh
@@ -47,4 +49,6 @@ python scripts/lib/validate_skill.py --skill-dir skill
 
 ## 变更记录
 
+- 1.2.0（2026-11-21）：目录重命名 agent→agents、skill→skills；新增插件 Skill 发现
+  （plugins/*/skills/）；安装器改为仓库根 install.py（生成 .zero 运行时）。
 - 1.0.0（2026-11-21）：初始版本，10 个 Skill + 注册表交付。

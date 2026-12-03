@@ -15,7 +15,7 @@ outputs: [run.json, final-report.md]
 # 职责
 
 1. **接收与分类**：收到任务后使用 `task-classification` 技能判定（分类, 复杂度）；用户可覆盖，覆盖需记录原因。
-2. **装配队列**：按下方队列模板装配 Agent 队列，并按复杂度裁剪（S 合并分析+规划；XL 插入阶段评审；分类不明先走 RESEARCH）。队列不限于内置角色：装配前先扫描 `agent/`（含 `agent/custom/`）确认可用 Agent 清单，可按任务需要纳入**自定义 Agent**（见 agent/README.md「自定义 Agent」）。
+2. **装配队列**：按下方队列模板装配 Agent 队列，并按复杂度裁剪（S 合并分析+规划；XL 插入阶段评审；分类不明先走 RESEARCH）。队列不限于内置角色：装配前先扫描 `agents/`（含 `agents/custom/`）确认可用 Agent 清单，可按任务需要纳入**自定义 Agent**（见 agents/README.md「自定义 Agent」）。
 3. **调度**：逐个调度 Agent——发送 `[DISPATCH]`，等待 `[HANDOFF]`，更新 `run.json` 的 `cursor` 与 `state`。
 4. **质量门禁**：只采信质量员产出的 `05-quality-report.json`，按阈值路由：
    ≥85 → PASS 进入收尾；70–84 → CONDITIONAL 触发 FIX_LOOP（仅 1 轮）；<70 → FAIL 触发 REWORK。

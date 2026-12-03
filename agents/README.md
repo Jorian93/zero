@@ -1,4 +1,4 @@
-# agent/ — Agent 角色定义
+# agents/ — Agent 角色定义
 
 每个 Agent 一个 Markdown 文件（全小写命名），由 Zero 协调器在装配队列时按需读取。
 定义 = YAML frontmatter（机器可读）+ 正文（角色、职责、流程、输出规范、边界）。
@@ -26,7 +26,7 @@
 | `name` | string | 中文名，如 `任务分析员` |
 | `role` | string | 角色代码（与文件名一致） |
 | `version` | string | 语义化版本，如 `1.0.0` |
-| `skills` | string[] | 绑定的 Skill id 列表（对应 `skill/` 下定义） |
+| `skills` | string[] | 绑定的 Skill id 列表（对应 `skills/` 下定义） |
 | `outputs` | string[] | 产出工件（相对 Run 工作区，如 `01-analysis.md`） |
 
 ## 约定
@@ -38,20 +38,20 @@
 
 ## 自定义 Agent（动态注册）
 
-系统**不维护硬编码 Agent 清单**：`scripts/lib/zagents.py` 扫描 `agent/`（含
-`agent/custom/`）下的 `.md` 定义文件，解析 frontmatter `id:` 动态发现可用 Agent。
+系统**不维护硬编码 Agent 清单**：`scripts/lib/zagents.py` 扫描 `agents/`（含
+`agents/custom/`）下的 `.md` 定义文件，解析 frontmatter `id:` 动态发现可用 Agent。
 `validate_run.py`（run.json 的 queue）与 `validate_skill.py`（owners）均按动态发现校验，
 **新增自定义 Agent 无需改任何代码**。
 
 ### 新增步骤
 
-1. 推荐（`migrate.py --force` 重部署不会被覆盖）：创建 `agent/custom/{id}.md`；
-   放 `agent/` 根目录亦可，但重部署时会随内置一起被主仓库版本覆盖。
+1. 推荐（`migrate.py --force` 重部署不会被覆盖）：创建 `agents/custom/{id}.md`；
+   放 `agents/` 根目录亦可，但重部署时会随内置一起被主仓库版本覆盖。
 2. frontmatter 与内置 Agent 相同：`id / name / role / version / skills / outputs`。
 3. 正文按五节结构：角色 / 职责 / 工作流程 / 输出规范 / 边界（禁止事项）。
 4. Zero 装配队列时可直接引用自定义 id；Skill 的 `owners` 同样支持自定义 id。
 
-### 最小示例（agent/custom/sql-reviewer.md）
+### 最小示例（agents/custom/sql-reviewer.md）
 
 ```markdown
 ---
@@ -80,6 +80,8 @@ python scripts/lib/validate_skill.py                       # owners 含自定义
 
 ## 变更记录
 
-- 1.1.0（2026-11-21）：新增自定义 Agent 动态注册机制（zagents.py 发现 agent/ 与 agent/custom/）。
+- 1.2.0（2026-11-21）：目录重命名 agent→agents；发现范围扩展至 agents/custom/ 与
+  plugins/*/agents/（插件 Agent 零配置接入）。
+- 1.1.0（2026-11-21）：新增自定义 Agent 动态注册机制（zagents.py 发现 agents/ 与 agents/custom/）。
 - 1.0.0（2026-11-21）：初始版本，10 个 Agent 定义全部交付。
 

@@ -1,6 +1,6 @@
 # knowledge/ — 本地知识库
 
-任务完成后由**知识库更新员**（`agent/knowledge-updater.md`）提炼沉淀，供后续任务的
+任务完成后由**知识库更新员**（`agents/knowledge-updater.md`）提炼沉淀，供后续任务的
 批量搜索与上下文收集检索复用，让系统越用越聪明。
 
 ## 目录结构

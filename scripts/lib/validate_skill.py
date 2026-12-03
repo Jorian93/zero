@@ -5,8 +5,8 @@ Skill YAML 契约校验：必填字段 / id 一致性 / owner 合法性 / 引用
 步骤中 script 允许为 None（表示该步由 Agent 智能完成），非空则必须真实存在。
 
 用法：
-    python scripts/lib/validate_skill.py                     # 校验 skill/ 全部
-    python scripts/lib/validate_skill.py --skill-file skill/batch-search.yaml
+    python scripts/lib/validate_skill.py                     # 校验 skills/ 全部
+    python scripts/lib/validate_skill.py --skill-file skills/batch-search.yaml
 """
 import sys
 import os
@@ -17,7 +17,7 @@ import zcommon  # noqa: E402
 import zyaml  # noqa: E402
 import zagents  # noqa: E402  Agent 动态注册发现（自定义 Agent 支持的关键）
 
-# 已注册 Agent id：以 agent/ 目录动态发现为准（含 agent/custom/ 自定义）；
+# 已注册 Agent id：以 agents/ 目录动态发现为准（含 agents/custom/ 自定义）；
 # BUILTIN_AGENTS 仅作兜底，避免硬编码阻断自定义 Agent 的 owner 声明。
 KNOWN_AGENTS = zagents.BUILTIN_AGENTS
 # Skill 必填字段
@@ -49,7 +49,7 @@ def validate_file(path, known_agents):
         if isinstance(owners, list):
             for o in owners:
                 if o not in known_agents:
-                    errs.append('未知 owner: {}（以 agent/ 与 agent/custom/ 目录动态发现为准）'.format(o))
+                    errs.append('未知 owner: {}（以 agents/ 与 agents/custom/ 目录动态发现为准）'.format(o))
         steps = skill.get('steps')
         if isinstance(steps, list):
             for i, st in enumerate(steps, 1):
@@ -70,8 +70,8 @@ def main():
     """命令行入口：收集文件 → 逐个校验 → 汇总输出。"""
     ap = argparse.ArgumentParser(description='Zero Skill YAML 契约校验')
     ap.add_argument('--skill-file', default='', help='校验单个文件（为空则校验整个目录）')
-    ap.add_argument('--skill-dir', default=os.path.join(REPO_ROOT, 'skill'), help='skill 目录')
-    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agent/，含 custom/ 自动发现）')
+    ap.add_argument('--skill-dir', default=os.path.join(REPO_ROOT, 'skills'), help='skill 目录（默认：仓库 skills/）')
+    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agents/，含 custom/ 自动发现）')
     ap.add_argument('--run-dir', default='', help='Run 工作区（写日志）')
     args = ap.parse_args()
 
@@ -87,13 +87,21 @@ def main():
         else:
             if not os.path.isdir(args.skill_dir):
                 zcommon.zresult(False, error='目录不存在: {}'.format(args.skill_dir), exit_code=2)
-            # 收集待校验文件：skill 根目录 + skill/custom/（自定义 Skill 约定目录）
+            # 收集待校验文件：skills 根目录 + skills/custom/（自定义 Skill 约定目录）
+            # + 各插件 plugins/{name}/skills/（插件技能零配置接入）
             files = sorted(os.path.join(args.skill_dir, f)
                            for f in os.listdir(args.skill_dir) if f.endswith('.yaml'))
             custom_dir = os.path.join(args.skill_dir, 'custom')
             if os.path.isdir(custom_dir):
                 files += sorted(os.path.join(custom_dir, f)
                                 for f in os.listdir(custom_dir) if f.endswith('.yaml'))
+            plugins_dir = os.path.join(REPO_ROOT, 'plugins')
+            if os.path.isdir(plugins_dir):
+                for pname in sorted(os.listdir(plugins_dir)):
+                    psub = os.path.join(plugins_dir, pname, 'skills')
+                    if os.path.isdir(psub):
+                        files += sorted(os.path.join(psub, f)
+                                        for f in os.listdir(psub) if f.endswith('.yaml'))
         if not files:
             zcommon.zlog('未找到任何 .yaml 文件: {}'.format(args.skill_dir), 'WARN', args.run_dir)
             zcommon.zresult(False, error='未找到任何 .yaml 文件', exit_code=1)

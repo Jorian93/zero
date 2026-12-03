@@ -40,13 +40,13 @@
 - 任务指标看板（.zero/metrics 聚合评分与耗时趋势）。
 - 知识库语义检索（依赖宿主能力）。
 - 多 Run 并行与优先级调度。
-- Skill 生态：用户自定义 Skill 目录（skill/custom/）。
+- Skill 生态：用户自定义 Skill 目录（skills/custom/）。
 
 ## 6. v1.0.0 交付清单（2026-11-21）
 
 - 目录：agent / skill / scripts / knowledge / spec（+ spec/prompt）。
-- agent/：README + 10 个定义（zero + 9 任务 Agent）。
-- skill/：README + 10 个 YAML + index.json。
+- agents/：README + 10 个定义（zero + 9 任务 Agent）。
+- skills/：README + 10 个 YAML + index.json。
 - scripts/：README + 15 个脚本（lib×5、search×2、quality×1、git×3、deploy×2、knowledge×2）。
 - knowledge/：README + index.json + 三个子目录（patterns/decisions/tasks）。
 - spec/：architecture / agents / protocol / quality-scoring / skill-script / implementation-plan + prompt/zero-bootstrap。

@@ -14,20 +14,32 @@ Zero 是一个运行在 VS Code Copilot Chat 中的外挂式多 Agent 协作系�
 
 | 目录 | 用途 |
 |---|---|
-| `agent/` | Agent 角色定义（Markdown + frontmatter）：Zero 协调器 + 9 个任务 Agent |
-| `skill/` | Skill 能力定义（YAML）：触发条件、参数、步骤、调用的脚本、成功判据 |
+| `agents/` | Agent 角色定义（Markdown + frontmatter）：Zero 协调器 + 9 个任务 Agent |
+| `agents/` | Agent 角色定义（Markdown + frontmatter）：Zero 协调器 + 9 个任务 Agent；`agents/custom/` 放自定义 |
+| `skills/` | Skill 能力定义（YAML）：触发条件、参数、步骤、调用的脚本、成功判据；`skills/custom/` 放自定义 |
 | `scripts/` | 现实操作脚本层（Python 3.8+）：批量搜索、评分计算、Git/部署辅助、知识库读写 |
+| `hooks/` | 生命周期钩子：pre-execute 等状态机事件点自动执行的守卫/扩展脚本 |
+| `plugins/` | 插件包：`plugins/{name}/agents|skills` 零配置自动发现（含示例 hello 插件） |
 | `knowledge/` | 本地知识库：模式(patterns)、决策(decisions)、任务复盘(tasks)与索引 |
 | `spec/` | 规范与方案：架构、Agent 清单、协议、评分细则、Skill/Script 契约、实施计划 |
+| `install.py` | 安装工具：把 Zero 安装到其他项目，生成 `.zero/` 完整运行时 |
 | `.zero/runs/` | 运行态（自动生成，不入库）：每次任务的工件、日志与状态，支持断点续跑 |
 
-## 快速开始（在 Copilot Chat 中引导 Zero）
+## 安装到你的项目（一条命令）
+
+```sh
+# 在 Zero 仓库执行：把系统安装到目标项目（生成 {项目}/.zero 完整运行时 + 引导词）
+python d:\workspace\code\zero\install.py --target d:\workspace\code\你的项目
+# 其他选项：--mode link（零拷贝引用） / --force（重装并保留自定义资产） / --uninstall --force（卸载）
+```
+
+## 快速开始（在 Copilot Chat / Cline 中引导 Zero）
 
 1. 打开 VS Code Copilot Chat（Agent 模式效果最佳）。
 2. 粘贴引导词（完整版见 `spec/prompt/zero-bootstrap.md`）：
 
    ```text
-   你是 Zero 协调器。请读取 d:\workspace\code\zero\agent\zero.md 并按其协议接管以下任务：
+   你是 Zero 协调器。请读取 d:\workspace\code\zero\agents\zero.md 并按其协议接管以下任务：
    <在此粘贴你的任务描述>
    ```
 
@@ -53,5 +65,9 @@ Zero 是一个运行在 VS Code Copilot Chat 中的外挂式多 Agent 协作系�
 
 ## 版本
 
+- v1.2.0（2026-11-21）：目录结构重构（agent→agents、skill→skills）；新增 hooks 生命周期钩子、
+  plugins 插件机制（零配置发现）；新增安装工具 install.py（一条命令生成项目 .zero 运行时，
+  支持 local/link/--force 保留自定义资产/--uninstall）。
+- v1.1.0（2026-11-21）：脚本层由 PowerShell 迁移至 Python；自定义 Agent 动态注册。
 - v1.0.0（2026-11-21）：首个完整版本——目录脚手架、10 个 Agent 定义、10 个 Skill、
-  15 个基础脚本（批量搜索/评分/校验/知识库/Git/部署）、六篇 spec 规范与 Copilot 引导词。
+  15 个基础脚本、六篇 spec 规范与 Copilot 引导词。

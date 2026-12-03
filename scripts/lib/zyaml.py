@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-最小 YAML 子集解析器（零依赖，供 validate_skill 等解析 skill/*.yaml）。
+最小 YAML 子集解析器（零依赖，供 validate_skill 等解析 skills/*.yaml）。
 
 支持子集：
 - 注释行（#）与空行；缩进块映射（key: value / 嵌套块）

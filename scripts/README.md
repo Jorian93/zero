@@ -10,7 +10,7 @@ scripts/
 ├── lib/                        # 公共库（被其他脚本导入使用）
 │   ├── zcommon.py              # 统一日志 zlog（四级 DEBUG/INFO/WARN/ERROR）+ 结果输出 zresult
 │   ├── zyaml.py                # 最小 YAML 子集解析器（零依赖，供 Skill 校验）
-│   ├── zagents.py              # Agent 动态注册发现（扫描 agent/ 与 agent/custom/ 的 frontmatter id）
+│   ├── zagents.py              # Agent 动态注册发现（扫描 agents/ 与 agents/custom/ 的 frontmatter id）
 │   ├── score.py                # 100 分制评分汇总计算（六维度加权 + 门禁判定，单一事实源）
 │   ├── validate_skill.py       # Skill YAML 契约校验（必填字段 / owner / 脚本存在性）
 │   └── validate_run.py         # run.json 状态校验（字段 / 枚举 / 期望状态）
@@ -25,8 +25,7 @@ scripts/
 │   └── release.py              # tag / list（绝不 push）
 ├── deploy/                     # 构建与部署辅助
 │   ├── build.py                # 执行构建命令（超时控制 + 输出采集）
-│   ├── healthcheck.py          # URL / 进程 / 端口只读探测（不修改任何配置）
-│   └── migrate.py              # 工程迁移：部署 Zero 到其他项目实测（copy / link 双模式）
+│   └── healthcheck.py          # URL / 进程 / 端口只读探测（不修改任何配置）
 └── knowledge/                  # 知识库读写
     ├── add_entry.py            # 条目入库（自动 frontmatter + sourceRun + 索引联动）
     └── update_index.py         # 索引维护（单条更新 / 全量重建）
@@ -60,6 +59,8 @@ python scripts/lib/validate_skill.py
 
 ## 变更记录
 
+- 1.2.0（2026-11-21）：目录重命名（agent→agents、skill→skills）；工程迁移脚本
+  migrate.py 移除，由仓库根 `install.py` 安装工具替代（生成目标 .zero 运行时）。
 - 1.1.0（2026-11-21）：脚本层整体由 PowerShell 迁移至 Python（根治 PS5 的 BOM / 参数绑定 /
   子进程句柄问题）；契约新增「stdout 纯 JSON、日志走 stderr」。
 - 1.0.0（2026-11-21）：初始版本（PowerShell 实现）。

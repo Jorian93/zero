@@ -6,7 +6,7 @@ Zero 在 CLASSIFIED 阶段确定（分类, 复杂度）后：
 
 1. 选择队列模板（§3）→ 2. 按复杂度裁剪（S 合并分析+规划；XL 插阶段评审）→ 3. 绑定各 Agent 的 Skill
 → 4. 写入 `run.json` 的 `queue` 字段 → 逐个串行调度。
-5. 队列中的 Agent **以 agent/ 目录动态发现为准**（内置 + `agent/custom/` 自定义，
+5. 队列中的 Agent **以 agents/ 目录动态发现为准**（内置 + `agents/custom/` 自定义，
    由 `scripts/lib/zagents.py` 解析 frontmatter id 注册）——新增自定义 Agent 无需改代码。
 
 Agent 间不直接通信：上游产出工件 + frontmatter，下游读取后开工（见 `protocol.md`）。
@@ -15,16 +15,16 @@ Agent 间不直接通信：上游产出工件 + frontmatter，下游读取后开
 
 | # | Agent | 定义文件 | 核心职责 | 关键产出 | 绑定 Skill |
 |---|---|---|---|---|---|
-| 0 | Zero 协调器 | `agent/zero.md` | 分类、队列规划、调度、门禁、重工、收尾 | run.json、final-report.md | task-classification、quality-review |
-| 1 | 任务分析员 | `agent/analyst.md` | 需求澄清、批量搜索、上下文/风险识别 | 01-analysis.md | batch-search、context-collect |
-| 2 | 任务规划员 | `agent/planner.md` | 小目标分解、步骤与验收标准 | 02-plan.md | task-decomposition |
-| 3 | 执行员 | `agent/executor.md` | 按步实现、记录执行日志 | 03-execution/step-NN.md | code-implement |
-| 4 | 测试员 | `agent/tester.md` | 用例设计/执行/报告 | 04-test-report.md、test-cases.json | test-generation |
-| 5 | 质量员 | `agent/quality.md` | 六维度打分、证据、修复建议 | 05-quality-report.json | quality-review |
-| 6 | 通用 Agent | `agent/general.md` | 通用/调研类子任务兜底 | 03-execution/general.md | batch-search、context-collect |
-| 7 | Git 操作员 | `agent/git-operator.md` | 分支/提交/标签/冲突 | 03-execution/git-ops.md | git-ops |
-| 8 | 部署操作员 | `agent/deploy-operator.md` | 构建/发布/健康检查 | 03-execution/deploy.md | deploy-ops |
-| 9 | 知识库更新员 | `agent/knowledge-updater.md` | 提炼模式/决策/复盘、更新索引 | knowledge/ 新条目、06-knowledge.md | knowledge-capture |
+| 0 | Zero 协调器 | `agents/zero.md` | 分类、队列规划、调度、门禁、重工、收尾 | run.json、final-report.md | task-classification、quality-review |
+| 1 | 任务分析员 | `agents/analyst.md` | 需求澄清、批量搜索、上下文/风险识别 | 01-analysis.md | batch-search、context-collect |
+| 2 | 任务规划员 | `agents/planner.md` | 小目标分解、步骤与验收标准 | 02-plan.md | task-decomposition |
+| 3 | 执行员 | `agents/executor.md` | 按步实现、记录执行日志 | 03-execution/step-NN.md | code-implement |
+| 4 | 测试员 | `agents/tester.md` | 用例设计/执行/报告 | 04-test-report.md、test-cases.json | test-generation |
+| 5 | 质量员 | `agents/quality.md` | 六维度打分、证据、修复建议 | 05-quality-report.json | quality-review |
+| 6 | 通用 Agent | `agents/general.md` | 通用/调研类子任务兜底 | 03-execution/general.md | batch-search、context-collect |
+| 7 | Git 操作员 | `agents/git-operator.md` | 分支/提交/标签/冲突 | 03-execution/git-ops.md | git-ops |
+| 8 | 部署操作员 | `agents/deploy-operator.md` | 构建/发布/健康检查 | 03-execution/deploy.md | deploy-ops |
+| 9 | 知识库更新员 | `agents/knowledge-updater.md` | 提炼模式/决策/复盘、更新索引 | knowledge/ 新条目、06-knowledge.md | knowledge-capture |
 
 ## 3. 队列模板
 
@@ -37,7 +37,7 @@ Agent 间不直接通信：上游产出工件 + frontmatter，下游读取后开
 
 ## 4. 职责细则（摘）
 
-各 Agent 完整定义以 `agent/*.md` 为准（角色/职责/工作流程/输出规范/边界五节），此处仅列关键边界：
+各 Agent 完整定义以 `agents/*.md` 为准（角色/职责/工作流程/输出规范/边界五节），此处仅列关键边界：
 
 - **Zero**：不写业务代码；不篡改评分；未确认不执行危险操作；串行调度。
 - **Analyst**：不设计方案不写码；证据必须真实（文件:行）；澄清请求最多一次。

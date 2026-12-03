@@ -24,7 +24,7 @@ VALID_CLASSIFICATIONS = ['FEATURE', 'BUGFIX', 'REFACTOR', 'TEST', 'DOCS',
 VALID_COMPLEXITY = ['S', 'M', 'L', 'XL']
 REQUIRED_FIELDS = ['runId', 'task', 'classification', 'complexity', 'queue',
                    'cursor', 'state', 'reworkCount', 'scores', 'artifacts']
-# Agent 注册表：以 agent/ 目录动态发现为准（含 agent/custom/ 自定义）；
+# Agent 注册表：以 agents/ 目录动态发现为准（含 agents/custom/ 自定义）；
 # BUILTIN_AGENTS 仅作为目录缺失时的兜底，避免硬编码阻断自定义 Agent。
 KNOWN_AGENTS = zagents.BUILTIN_AGENTS
 
@@ -34,7 +34,7 @@ def main():
     ap = argparse.ArgumentParser(description='Zero run.json 状态校验')
     ap.add_argument('--run-json', required=True, help='run.json 路径')
     ap.add_argument('--expect-state', default='', help='期望状态（可选；不匹配则报错）')
-    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agent/，含 custom/ 自动发现）')
+    ap.add_argument('--agent-dir', default='', help='Agent 定义目录（默认：仓库 agents/，含 custom/ 自动发现）')
     args = ap.parse_args()
 
     zcommon.init_log('validate-run')
@@ -67,7 +67,7 @@ def main():
             else:
                 for a in queue:
                     if a not in agent_ids:
-                        errs.append('queue 含未知 Agent: {}（以 agent/ 与 agent/custom/ 目录动态发现为准）'.format(a))
+                        errs.append('queue 含未知 Agent: {}（以 agents/ 与 agents/custom/ 目录动态发现为准）'.format(a))
         if isinstance(run.get('cursor'), int) and run['cursor'] < 0:
             errs.append('cursor 不能为负数')
         # 期望状态

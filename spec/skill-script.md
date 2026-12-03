@@ -6,7 +6,7 @@
 Agent（谁来做，角色定义）→ Skill（做什么、怎么编排，YAML 声明）→ Script（真正落地，Python 实现）
 ```
 
-Skill 是声明式编排；Script 是命令式实现；两者一一映射经 `skill/index.json` 注册（白名单）。
+Skill 是声明式编排；Script 是命令式实现；两者一一映射经 `skills/index.json` 注册（白名单）。
 
 ## 2. Skill YAML Schema（完整示例：批量搜索）
 
@@ -65,7 +65,7 @@ failurePolicy: retry(1) 后 fallback(降级为逐条串行搜索)
 
 ## 5. 注册与发现
 
-`skill/index.json`：`[ { id, version, owners, entry(主脚本|null), updated } ]`。
+`skills/index.json`：`[ { id, version, owners, entry(主脚本|null), updated } ]`。
 Zero 装配时只允许引用注册过的 Skill；Skill 引用的脚本必须真实存在（校验强制）。
 
 ## 6. 首批清单（v1.0.0）

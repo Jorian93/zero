@@ -46,7 +46,7 @@ logs/                    # 脚本日志 + batch-search.json 等中间产物
 ```
 
 字段校验由 `scripts/lib/validate_run.py` 完成（必填字段、枚举、queue 合法性、期望状态）。
-queue 中的 Agent 以 `agent/` 目录**动态发现**为准（内置 + `agent/custom/` 自定义，见 `scripts/lib/zagents.py`）。
+queue 中的 Agent 以 `agents/` 目录**动态发现**为准（内置 + `agents/custom/` 自定义，见 `scripts/lib/zagents.py`）。
 
 **状态枚举**：RECEIVED / CLASSIFIED / PLANNING / EXECUTING / TESTING / QUALITY_GATE / FIX_LOOP / REWORK / CLOSING / KNOWLEDGE / ARCHIVED / ABORTED
 **分类枚举**：FEATURE / BUGFIX / REFACTOR / TEST / DOCS / OPS_GIT / OPS_DEPLOY / RESEARCH / GENERAL
@@ -69,6 +69,21 @@ queue 中的 Agent 以 `agent/` 目录**动态发现**为准（内置 + `agent/c
 | CLOSING | 收尾完成 | KNOWLEDGE | 调度知识库更新员 |
 | KNOWLEDGE | 沉淀完成 | ARCHIVED | 写 final-report.md，Run 关闭 |
 | 任意 | 致命错误 | ABORTED | ERROR 日志 + 失败报告 |
+
+## 3.1 钩子事件（Hooks）
+
+Zero 在状态机事件点自动执行 `hooks/{事件}/` 下的钩子脚本（按文件名顺序串行），
+任一钩子 `ok=false` 时阻断该阶段推进，由 Zero 决策重试或中止：
+
+| 事件 | 触发时机 | 内置示例 |
+|---|---|---|
+| pre-execute | 进入 EXECUTING（执行员开工前） | guard.py（状态防线） |
+| post-test | 测试报告产出后 | — |
+| quality-gate | 进入评分前 | — |
+| knowledge-saved | 知识入库后 | — |
+| task-done | Run 归档时 | — |
+
+钩子遵守脚本契约（argparse / 末行 JSON / 退出码 / zlog 日志）；自定义钩子放 `hooks/custom/{事件}/`。
 
 ## 4. 调度指令与回执（Copilot 对话中的结构化块）
 

@@ -1,0 +1,17 @@
+# 示例插件技能：任务开始前的就绪问候
+id: hello-greet
+version: 1.0.0
+description: 向用户问候并确认队列就绪（演示插件 Skill 结构）
+owners: [hello-greeter]
+trigger: 任务开始、队列装配完成后
+params:
+  userName:
+    type: string
+    required: false
+    description: 用户名（可选，用于个性化问候）
+steps:
+  - name: greet
+    script: null
+    note: 由 hello-greeter 输出问候与就绪清单并写 03-execution/hello.md
+successCriteria: 问候输出且 03-execution/hello.md 生成
+failurePolicy: abort
