@@ -31,20 +31,20 @@ Zero 是一个运行在 VS Code Copilot Chat 中的外挂式多 Agent 协作系�
 
 ```powershell
 # Windows（PowerShell）：下载单文件安装器，从 GitHub 拉取源安装
-Invoke-WebRequest https://raw.githubusercontent.com/jorian93/zero/main/install.py -OutFile install.py
-python install.py --target d:\workspace\code\你的项目 --source https://github.com/jorian93/zero.git
+Invoke-WebRequest https://raw.githubusercontent.com/Jorian93/zero/main/install.py -OutFile install.py
+python install.py --target d:\workspace\code\你的项目 --source https://github.com/Jorian93/zero.git
 ```
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/jorian93/zero/main/install.py -o install.py
-python install.py --target /path/to/project --source https://github.com/jorian93/zero.git
+curl -fsSL https://raw.githubusercontent.com/Jorian93/zero/main/install.py -o install.py
+python install.py --target /path/to/project --source https://github.com/Jorian93/zero.git
 ```
 
 **方式二：克隆后本地安装**
 
 ```sh
-git clone https://github.com/jorian93/zero.git
+git clone https://github.com/Jorian93/zero.git
 python zero/install.py --target <你的项目>          # 生成 {项目}/.zero 完整运行时 + 引导词
 ```
 

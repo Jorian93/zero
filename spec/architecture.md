@@ -144,8 +144,8 @@ python <Zero仓库>/install.py --target <项目路径> --uninstall --force   # �
 **网络安装（单文件自包含，无需先克隆）**：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/jorian93/zero/main/install.py -o install.py
-python install.py --target <项目> --source https://github.com/jorian93/zero.git
+curl -fsSL https://raw.githubusercontent.com/Jorian93/zero/main/install.py -o install.py
+python install.py --target <项目> --source https://github.com/Jorian93/zero.git
 ```
 
 - local 模式生成 `{项目}/.zero/`（agents/skills/scripts/hooks/plugins/knowledge/spec + 引导词 + runs），
