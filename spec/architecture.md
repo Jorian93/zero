@@ -151,6 +151,10 @@ python install.py --target <项目> --source https://github.com/Jorian93/zero.gi
 网络不稳定时安装器自动兜底（克隆重试 → 本地代理探测 → zip 归档下载）；
 也可显式 `--proxy http://127.0.0.1:7890` 或 `--proxy auto`。
 
+**IDE 自动识别**：安装时自动接线 Copilot（`.github/copilot-instructions.md` 每会话自动加载 +
+`.github/chatmodes/zero.chatmode.md` 聊天模式）与 Cline（`.clinerules` 每消息注入）；
+带标记管理区块幂等写入（已有文件合并、重装替换、卸载清理），`--no-ide` 可关闭。
+
 - local 模式生成 `{项目}/.zero/`（agents/skills/scripts/hooks/plugins/knowledge/spec + 引导词 + runs），
   自动改写引导词路径、安装后自检（编译 + Skill 契约校验含插件发现）；
 - 重装保留：`agents/custom`、`skills/custom`、`hooks/custom`、`plugins`、`knowledge`、`skills/index.json`；

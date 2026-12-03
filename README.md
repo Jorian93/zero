@@ -56,6 +56,19 @@ python zero/install.py --target <你的项目>          # 生成 {项目}/.zero 
 直连失败时自动探测本地代理（Clash 7890 / V2Ray 10809 等常见端口）重试 →
 zip 归档直连下载（无需 git）。也可显式指定：`--proxy auto` 或 `--proxy http://127.0.0.1:7890`。
 
+## IDE 自动识别（安装器自动接线，无需每次粘贴引导词）
+
+安装时自动写入三个接入点（`--no-ide` 可关闭；卸载时按标记自动清理，不碰你的原有内容）：
+
+| 接入点 | 文件 | 生效方式 |
+|---|---|---|
+| Copilot 仓库指令 | `.github/copilot-instructions.md` | **每次会话自动加载**（消息加 `[ZERO]` 前缀更稳） |
+| Copilot 聊天模式 | `.github/chatmodes/zero.chatmode.md` | 聊天模式下拉选 **Zero**（`+Zero`，VS Code 1.101+） |
+| Cline 常驻规则 | `.clinerules`（或 `.clinerules/zero.md`） | **每条消息自动注入** |
+
+写入采用**带标记的管理区块**：目标已有这些文件时追加合并（原内容保留），重装原位替换不重复。
+团队协作建议把 `.github/`、`.clinerules`、`.zero/` 一并提交——同事 clone 后即自动获得 Zero 能力。
+
 ## 快速开始（在 Copilot Chat / Cline 中引导 Zero）
 
 1. 打开 VS Code Copilot Chat（Agent 模式效果最佳）。

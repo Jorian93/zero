@@ -351,6 +351,145 @@ def download_zip_source(source, branch, proxy, run_dir=''):
         return None, None, str(e)[:300]
 
 
+# —— IDE 自动识别接线（Copilot / Cline）——
+# 管理区块标记：幂等写入（已存在则原位替换）、卸载时按标记清理
+IDE_BLOCK_BEGIN = '<!-- zero:begin (Zero 安装器管理区块，勿手改；重装会原位替换) -->'
+IDE_BLOCK_END = '<!-- zero:end -->'
+
+
+def _zero_block(zroot):
+    """生成注入 IDE 指令文件的 Zero 协议区块（zroot = 框架根：local 为 .zero，link 为绝对路径）。"""
+    return '\n'.join([
+        IDE_BLOCK_BEGIN,
+        '# Zero 多 Agent 协作系统',
+        '',
+        '本项目已安装 Zero（运行时位于 `' + zroot + '/`）。当用户消息以 `[ZERO]` 开头、',
+        '或明确要求使用 Zero / 多 Agent 流程时，按以下协议工作（普通小改动无需启用）：',
+        '',
+        '1. 读取 `' + zroot + '/agents/zero.md` 作为协调协议：任务分类 → 动态装配 Agent 队列 → 串行调度 → 100 分制质量门禁 → 知识沉淀。',
+        '2. 运行态写入 `.zero/runs/{runId}/`，按 `' + zroot + '/spec/protocol.md` 维护 run.json（支持断点续跑）。',
+        '3. 扮演队列中的 Agent：读取 `' + zroot + '/agents/` 下对应角色定义（含 `agents/custom/` 与 `plugins/*/agents/` 自定义 Agent）；技能编排依据 `' + zroot + '/skills/*.yaml`。',
+        '4. 现实操作一律调用 `' + zroot + '/scripts/` 下的 Python 脚本（stdout 末行 JSON 为结果）：分析阶段先跑 `scripts/search/batch_search.py` 批量搜索；评分必须真实执行 `scripts/lib/score.py`，禁止口头打分。',
+        '5. 安全约束：不修改端口/默认配置；push/删分支/发布须经用户确认；若 `.zero/runs/` 存在未完成 Run，先询问是否续跑。',
+        '',
+        '完整引导词：`' + zroot + '/spec/prompt/zero-bootstrap.md`',
+        IDE_BLOCK_END,
+    ])
+
+
+def _chatmode_text(zroot):
+    """生成 Copilot 自定义聊天模式定义（VS Code 1.101+，聊天模式下拉选 Zero / +Zero 进入）。"""
+    return '\n'.join([
+        '---',
+        "description: 'Zero：多 Agent 协调模式（任务分类 → 动态 Agent 队列 → 100 分制质量门禁 → 知识沉淀）'",
+        '---',
+        '你是 Zero 协调器。读取 ' + zroot + '/agents/zero.md 并严格按其协议接管当前任务：',
+        '',
+        '- 分类与队列：评估分类（FEATURE/BUGFIX/REFACTOR/TEST/DOCS/OPS_GIT/OPS_DEPLOY/RESEARCH/GENERAL）与复杂度（S/M/L/XL），公布 Agent 队列与各阶段产出；',
+        '- 调度：读取 ' + zroot + '/agents/{角色}.md 扮演角色（含 agents/custom/ 与 plugins/*/agents/ 自定义 Agent），按 ' + zroot + '/skills/{技能}.yaml 编排步骤；',
+        '- 工具：经终端运行 ' + zroot + '/scripts/ 下的 Python 脚本（命名参数、末行 JSON 结果、退出码）；',
+        '- 运行态：.zero/runs/{runId}/（按 ' + zroot + '/spec/protocol.md 维护 run.json）；',
+        '- 质量门禁：真实执行 scripts/lib/score.py 打分（≥85 通过 / 70–84 修复复审 / <70 重工）；',
+        '- 安全：不修改端口/默认配置；push/删分支/发布等危险操作先向用户确认。',
+        '',
+        '完整协议：' + zroot + '/spec/prompt/zero-bootstrap.md',
+    ])
+
+
+def _merge_block(path, block):
+    """把管理区块合并进 Markdown 文件：已有标记区块则原位替换，否则追加。
+
+    返回 created | replaced | appended。
+    """
+    if not os.path.isfile(path):
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='') as f:
+            f.write(block + '\n')
+        return 'created'
+    with open(path, 'r', encoding='utf-8-sig') as f:
+        text = f.read()
+    b = text.find(IDE_BLOCK_BEGIN)
+    e = text.find(IDE_BLOCK_END)
+    if b != -1 and e > b:
+        text = text[:b] + block + text[e + len(IDE_BLOCK_END):]
+        action = 'replaced'
+    else:
+        text = text.rstrip('\n') + '\n\n' + block + '\n'
+        action = 'appended'
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write(text)
+    return action
+
+
+def _remove_block(path):
+    """按标记从文件中移除 Zero 区块；移除后文件为空则删除文件。
+
+    返回 removed-file | cleaned | untouched | absent。
+    """
+    if not os.path.isfile(path):
+        return 'absent'
+    with open(path, 'r', encoding='utf-8-sig') as f:
+        text = f.read()
+    b = text.find(IDE_BLOCK_BEGIN)
+    e = text.find(IDE_BLOCK_END)
+    if b == -1 or e == -1 or e < b:
+        return 'untouched'
+    text = (text[:b] + text[e + len(IDE_BLOCK_END):]).strip()
+    if not text:
+        os.remove(path)
+        return 'removed-file'
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write(text + '\n')
+    return 'cleaned'
+
+
+def wire_ide(target, zroot, run_dir=''):
+    """把 Zero 协议接入目标项目的 Copilot / Cline（幂等，可 --no-ide 跳过）。
+
+    - Copilot：合并进 .github/copilot-instructions.md（每次会话自动加载）
+    - Cline：.clinerules/ 目录存在则写 .clinerules/zero.md，否则合并进 .clinerules 文件
+    - Copilot 聊天模式：写 .github/chatmodes/zero.chatmode.md（+Zero 一键进入）
+    返回各接入点动作摘要 dict。
+    """
+    summary = {}
+    block = _zero_block(zroot)
+    summary['copilot'] = _merge_block(os.path.join(target, '.github', 'copilot-instructions.md'), block)
+    cline_dir = os.path.join(target, '.clinerules')
+    if os.path.isdir(cline_dir):
+        with open(os.path.join(cline_dir, 'zero.md'), 'w', encoding='utf-8', newline='') as f:
+            f.write(block + '\n')
+        summary['cline'] = 'dir:.clinerules/zero.md'
+    else:
+        summary['cline'] = _merge_block(cline_dir, block)
+    chatmode_dir = os.path.join(target, '.github', 'chatmodes')
+    os.makedirs(chatmode_dir, exist_ok=True)
+    with open(os.path.join(chatmode_dir, 'zero.chatmode.md'), 'w', encoding='utf-8', newline='') as f:
+        f.write(_chatmode_text(zroot) + '\n')
+    summary['chatmode'] = '.github/chatmodes/zero.chatmode.md'
+    zlog('IDE 接线完成: Copilot={} Cline={} 聊天模式=zero.chatmode.md'.format(
+        summary['copilot'], summary['cline']), 'INFO', run_dir)
+    return summary
+
+
+def unwire_ide(target):
+    """卸载时清理 IDE 接线：按标记移除区块 / 删除 Zero 专属文件（其他内容不动）。"""
+    summary = {}
+    summary['copilot'] = _remove_block(os.path.join(target, '.github', 'copilot-instructions.md'))
+    cline_md = os.path.join(target, '.clinerules', 'zero.md')
+    if os.path.isfile(cline_md):
+        os.remove(cline_md)
+        summary['cline'] = 'removed:.clinerules/zero.md'
+    else:
+        summary['cline'] = _remove_block(os.path.join(target, '.clinerules'))
+    chatmode = os.path.join(target, '.github', 'chatmodes', 'zero.chatmode.md')
+    if os.path.isfile(chatmode):
+        os.remove(chatmode)
+        summary['chatmode'] = 'removed'
+    else:
+        summary['chatmode'] = 'absent'
+    return summary
+
+
 def main():
     """命令行入口：参数校验 → 安装/链接/卸载 → 自检 → 输出结果与下一步指引。"""
     ap = argparse.ArgumentParser(description='Zero 系统安装工具（生成项目 .zero 运行时）')
@@ -366,6 +505,8 @@ def main():
     ap.add_argument('--force', action='store_true',
                     help='覆盖已存在安装（保留自定义资产）；--uninstall 的确认开关')
     ap.add_argument('--skip-gitignore', action='store_true', help='不修改目标 .gitignore')
+    ap.add_argument('--no-ide', action='store_true',
+                    help='不接入 IDE 自动识别（默认写入 copilot-instructions.md / .clinerules / 聊天模式）')
     ap.add_argument('--uninstall', action='store_true', help='卸载（删除 .zero 与引导词，需 --force）')
     ap.add_argument('--run-dir', default='', help='Run 工作区（写日志）')
     args = ap.parse_args()
@@ -428,12 +569,14 @@ def main():
                              'ERROR', args.run_dir)
                 zresult(False, error='卸载需要 --force 确认', exit_code=2)
             removed = uninstall(target)
+            ide = unwire_ide(target)  # 清理 IDE 接线（按标记移除，不动用户自有内容）
+            zlog('IDE 接线清理: {}'.format(ide), 'INFO', args.run_dir)
             if not removed:
                 zlog('未发现可卸载内容: {}'.format(target), 'WARN', args.run_dir)
                 zresult(False, error='未发现可卸载内容（.zero / zero-bootstrap.md 均不存在）',
                                 exit_code=1)
             zlog('已卸载: {}'.format(', '.join(removed)), 'INFO', args.run_dir)
-            zresult(True, data={'uninstalled': removed, 'target': target,
+            zresult(True, data={'uninstalled': removed, 'target': target, 'ide': ide,
                                         'note': '.gitignore 运行态条目已保留（无害，可手动清理）'},
                             exit_code=0)
 
@@ -452,9 +595,12 @@ def main():
             zlog('安装自检: compileOk={}, skillCheck={} ({})'.format(
                 verify['compileOk'], verify['skillCheck'], verify['skillSummary']),
                 'INFO' if ok else 'ERROR', args.run_dir)
+            # IDE 自动识别接线（Copilot / Cline / 聊天模式；--no-ide 可跳过）
+            ide = {} if args.no_ide else wire_ide(target, '.zero', args.run_dir)
             next_steps = [
-                '在 VS Code 打开目标项目，启动 Copilot Chat / Cline',
-                '把 {} 的引导词粘贴到对话并附上任务描述'.format(info['topBootstrap']),
+                'Copilot Chat 已自动识别：直接对话即可（消息加 [ZERO] 前缀更稳），或在聊天模式下拉选 Zero（+Zero）',
+                'Cline 已自动识别：协议已写入 .clinerules，直接描述任务即可',
+                '手动引导（备用）：粘贴 {} 的内容并附上任务描述'.format(info['topBootstrap']),
                 '快速自测: python "{}" --queries "test" --workspace-root "{}"'.format(
                     os.path.join(info['zeroDir'], 'scripts', 'search', 'batch_search.py'), target),
                 '自定义扩展放 .zero/agents/custom、.zero/skills/custom、.zero/plugins（重装保留）',
@@ -463,7 +609,7 @@ def main():
                             data={'mode': 'local', 'target': target,
                                   'zeroDir': info['zeroDir'], 'copiedFiles': info['copiedFiles'],
                                   'patchedFiles': info['patchedFiles'], 'preserved': info['preserved'],
-                                  'runsDir': runs_dir, 'gitignore': gi_note,
+                                  'runsDir': runs_dir, 'gitignore': gi_note, 'ide': ide,
                                   'verify': verify, 'bootstrap': info['topBootstrap'],
                                   'nextSteps': next_steps},
                             error='' if ok else '安装完成但自检未全部通过',
@@ -478,15 +624,18 @@ def main():
                 zresult(False, error='本仓库缺少引导词文件', exit_code=3)
             shutil.copy2(src, bootstrap)
             runs_dir, gi_note = ensure_runtime(target, args.skip_gitignore)
+            # IDE 自动识别接线（link 模式：指令引用 Zero 主仓库绝对路径）
+            ide = {} if args.no_ide else wire_ide(target, HERE, args.run_dir)
             zlog('link 模式完成: 引导词={}'.format(bootstrap), 'INFO', args.run_dir)
             next_steps = [
-                '把 {} 的内容粘贴到 Copilot Chat / Cline 并附上任务描述'.format(bootstrap),
+                'Copilot / Cline 已自动识别（协议引用主仓库绝对路径），直接描述任务即可',
+                '备用引导：把 {} 的内容粘贴到 Copilot Chat / Cline'.format(bootstrap),
                 '批量搜索示例: python "{}" --queries "test" --workspace-root "{}"'.format(
                     os.path.join(HERE, 'scripts', 'search', 'batch_search.py'), target),
                 '知识库集中在本仓库沉淀，多项目共享',
             ]
             zresult(True, data={'mode': 'link', 'target': target, 'bootstrap': bootstrap,
-                                        'runsDir': runs_dir, 'gitignore': gi_note,
+                                        'runsDir': runs_dir, 'gitignore': gi_note, 'ide': ide,
                                         'zeroHome': HERE, 'nextSteps': next_steps}, exit_code=0)
     except Exception as e:  # noqa: BLE001
         zlog('安装失败: {}'.format(e), 'ERROR', args.run_dir)
