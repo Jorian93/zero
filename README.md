@@ -48,8 +48,13 @@ git clone https://github.com/Jorian93/zero.git
 python zero/install.py --target <你的项目>          # 生成 {项目}/.zero 完整运行时 + 引导词
 ```
 
-其他选项：`--mode link`（零拷贝引用仓库）/ `--force`（重装并保留自定义资产）/ `--uninstall --force`（卸载）。
+其他选项：`--mode link`（零拷贝引用仓库）/ `--force`（重装并保留自定义资产）/ `--uninstall --force`（卸载）/
+`--proxy http://127.0.0.1:7890`（显式代理）/ `--branch <分支>`。
 安装器为**自包含单文件**（自检含编译 + Skill 契约校验），下载后单独运行只需 git + python。
+
+**网络不稳定（连接被重置）？** 安装器内置三级兜底：git 克隆自动重试 3 次 →
+直连失败时自动探测本地代理（Clash 7890 / V2Ray 10809 等常见端口）重试 →
+zip 归档直连下载（无需 git）。也可显式指定：`--proxy auto` 或 `--proxy http://127.0.0.1:7890`。
 
 ## 快速开始（在 Copilot Chat / Cline 中引导 Zero）
 

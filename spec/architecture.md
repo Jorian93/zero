@@ -148,6 +148,9 @@ curl -fsSL https://raw.githubusercontent.com/Jorian93/zero/main/install.py -o in
 python install.py --target <项目> --source https://github.com/Jorian93/zero.git
 ```
 
+网络不稳定时安装器自动兜底（克隆重试 → 本地代理探测 → zip 归档下载）；
+也可显式 `--proxy http://127.0.0.1:7890` 或 `--proxy auto`。
+
 - local 模式生成 `{项目}/.zero/`（agents/skills/scripts/hooks/plugins/knowledge/spec + 引导词 + runs），
   自动改写引导词路径、安装后自检（编译 + Skill 契约校验含插件发现）；
 - 重装保留：`agents/custom`、`skills/custom`、`hooks/custom`、`plugins`、`knowledge`、`skills/index.json`；

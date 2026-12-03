@@ -31,12 +31,16 @@ Zero 系统安装工具：把 Zero 多 Agent 框架安装到用户项目（或�
 """
 import sys
 import os
+import re
 import json
+import time
 import shutil
+import zipfile
 import datetime
 import tempfile
 import argparse
 import subprocess
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # Zero 源根（默认 install.py 所在目录；--source 可覆盖）
 
@@ -271,12 +275,92 @@ def uninstall(target):
     return removed
 
 
+# —— 网络源获取（克隆重试 / 代理兜底 / zip 归档兜底）——
+# 本地代理探测端口（常见：Clash 7890/7897，V2Ray 10809，SS 1080，Privoxy 8118）
+PROXY_PORTS = (7890, 7897, 10809, 1080, 8118)
+
+
+def detect_local_proxy():
+    """探测本机常见代理端口；命中返回 http://127.0.0.1:{port}，未命中返回 None。"""
+    import socket
+    for port in PROXY_PORTS:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.4):
+                return 'http://127.0.0.1:{}'.format(port)
+        except OSError:
+            continue
+    return None
+
+
+def git_clone_source(source, branch, proxy, run_dir=''):
+    """git 克隆源仓库到临时目录（3 次重试 + 退避 + 可选代理）。
+
+    返回 (克隆目录 or None, 最后错误)；失败时自行清理本次临时目录。
+    """
+    clone_dir = tempfile.mkdtemp(prefix='zero-src-')
+    last_err = ''
+    for attempt in (1, 2, 3):
+        cmd = ['git']
+        if proxy:
+            cmd += ['-c', 'http.proxy={}'.format(proxy), '-c', 'https.proxy={}'.format(proxy)]
+        cmd += ['clone', '--depth', '1', '--branch', branch, source, clone_dir]
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace')
+        if r.returncode == 0:
+            return clone_dir, None
+        last_err = (r.stderr or '').strip()[:300]
+        zlog('克隆失败（第 {} 次）: {}'.format(attempt, last_err), 'WARN', run_dir)
+        if attempt < 3:
+            time.sleep(2 * attempt)  # 退避 2s / 4s
+    shutil.rmtree(clone_dir, ignore_errors=True)
+    return None, last_err
+
+
+def download_zip_source(source, branch, proxy, run_dir=''):
+    """zip 归档兜底：直接下载仓库归档并解压为源根（无需 git）。
+
+    仅支持 GitHub HTTPS 源（解析 owner/repo 拼 archive URL，可选走代理）。
+    返回 (zip 父目录, 源根目录 or None, 错误)；源根为解压出的唯一顶层目录。
+    """
+    m = re.match(r'^https?://github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$', source)
+    if not m:
+        return None, None, '非 GitHub HTTPS 源，跳过 zip 兜底: {}'.format(source)
+    owner, repo = m.group(1), m.group(2)
+    url = 'https://github.com/{}/{}/archive/refs/heads/{}.zip'.format(owner, repo, branch)
+    zlog('尝试 zip 归档兜底下载: {}'.format(url), 'INFO', run_dir)
+    try:
+        if proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        else:
+            opener = urllib.request.build_opener()
+        req = urllib.request.Request(url, headers={'User-Agent': 'zero-installer'})
+        data = opener.open(req, timeout=90).read()
+        zip_dir = tempfile.mkdtemp(prefix='zero-zip-')
+        zip_path = os.path.join(zip_dir, 'src.zip')
+        with open(zip_path, 'wb') as f:
+            f.write(data)
+        with zipfile.ZipFile(zip_path) as zf:
+            zf.extractall(zip_dir)
+        # 归档内应为唯一顶层目录（GitHub 命名 {repo}-{branch}；忽略 macOS 噪声目录）
+        candidates = [d for d in os.listdir(zip_dir)
+                      if os.path.isdir(os.path.join(zip_dir, d)) and not d.startswith('__')]
+        root = os.path.join(zip_dir, candidates[0]) if len(candidates) == 1 else zip_dir
+        return zip_dir, root, None
+    except Exception as e:  # noqa: BLE001
+        return None, None, str(e)[:300]
+
+
 def main():
     """命令行入口：参数校验 → 安装/链接/卸载 → 自检 → 输出结果与下一步指引。"""
     ap = argparse.ArgumentParser(description='Zero 系统安装工具（生成项目 .zero 运行时）')
     ap.add_argument('--target', default='', help='目标目录（默认：当前目录）')
     ap.add_argument('--source', default='',
                     help='Zero 源：git 仓库 URL（网络安装）或本地仓库路径；默认 install.py 所在目录')
+    ap.add_argument('--branch', default='main', help='源仓库分支（默认 main）')
+    ap.add_argument('--proxy', default='',
+                    help='网络代理，如 http://127.0.0.1:7890；auto=启动时探测本地代理；'
+                         '默认留空时：直连失败会自动探测本地代理兜底重试')
     ap.add_argument('--mode', default='local', choices=['local', 'link'],
                     help='local=完整安装 .zero（默认）；link=零拷贝引用本仓库')
     ap.add_argument('--force', action='store_true',
@@ -287,21 +371,37 @@ def main():
     args = ap.parse_args()
 
     # —— 源解析：默认本目录；--source 支持 git URL（网络安装）或本地仓库路径 ——
+    # 网络获取链：git 克隆（3 次重试）→ 直连失败时自动探测本地代理再试 → zip 归档兜底（无需 git）
     global HERE
-    clone_dir = None
+    temp_src_dirs = []   # 网络源临时目录（finally 统一清理）
     if args.source:
         if '://' in args.source or args.source.startswith('git@'):
-            # 网络安装：git clone --depth 1 到临时目录作为源根
-            if not shutil.which('git'):
-                zresult(False, error='网络安装需要 git（环境中未找到）', exit_code=3)
-            clone_dir = tempfile.mkdtemp(prefix='zero-src-')
-            zlog('从网络克隆 Zero 源仓库: {}'.format(args.source), 'INFO', args.run_dir)
-            r = subprocess.run(['git', 'clone', '--depth', '1', args.source, clone_dir],
-                               capture_output=True, text=True, encoding='utf-8', errors='replace')
-            if r.returncode != 0:
-                zlog('克隆失败: {}'.format((r.stderr or '').strip()[:300]), 'ERROR', args.run_dir)
-                zresult(False, error='克隆源仓库失败: {}'.format(args.source), exit_code=3)
-            HERE = clone_dir
+            proxy = args.proxy
+            if proxy == 'auto':
+                proxy = detect_local_proxy()
+                zlog('代理探测: {}'.format(proxy or '未发现本地代理'), 'INFO', args.run_dir)
+            src_root, err = git_clone_source(args.source, args.branch, proxy, args.run_dir)
+            if src_root is None and not proxy:
+                # 未指定代理且直连失败：自动探测本地代理后重试一轮
+                detected = detect_local_proxy()
+                if detected:
+                    zlog('直连失败，改用本地代理重试: {}'.format(detected), 'INFO', args.run_dir)
+                    src_root, err = git_clone_source(args.source, args.branch, detected, args.run_dir)
+                    if src_root:
+                        proxy = detected
+            if src_root is not None:
+                temp_src_dirs.append(src_root)
+                HERE = src_root
+            else:
+                # zip 归档兜底（无需 git；沿用可用代理）
+                zip_dir, zip_root, zerr = download_zip_source(args.source, args.branch, proxy, args.run_dir)
+                if zip_root:
+                    temp_src_dirs.append(zip_dir)
+                    HERE = zip_root
+                    zlog('zip 归档兜底成功，源根: {}'.format(zip_root), 'INFO', args.run_dir)
+                else:
+                    zlog('zip 兜底失败: {}'.format(zerr), 'ERROR', args.run_dir)
+                    zresult(False, error='获取源仓库失败（git: {} | zip: {}）'.format(err, zerr), exit_code=3)
         elif os.path.isdir(args.source):
             # 本地源：直接指向给定仓库目录
             HERE = os.path.abspath(args.source)
@@ -392,9 +492,10 @@ def main():
         zlog('安装失败: {}'.format(e), 'ERROR', args.run_dir)
         zresult(False, error=str(e), exit_code=1)
     finally:
-        # 清理网络克隆的临时源目录
-        if clone_dir and os.path.isdir(clone_dir):
-            shutil.rmtree(clone_dir, ignore_errors=True)
+        # 清理网络克隆/解压产生的临时源目录
+        for d in temp_src_dirs:
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == '__main__':
