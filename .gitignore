@@ -6,6 +6,8 @@
 # Python 编译缓存
 __pycache__/
 *.pyc
+# VS Code 扩展打包临时目录（dist 内仅保留 .vsix 成品）
+vscode-extension/dist/stage/
 # 探针/临时文件
 .probe.txt
 *.tmp
