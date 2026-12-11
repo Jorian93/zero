@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="zero" Version="0.1.0" Publisher="Jorian93"/>
+    <DisplayName>Zero - Multi-Agent Task System</DisplayName>
+    <Description xml:space="preserve">Zero multi-agent system entry for VS Code/Cursor: one-click .zero runtime install, common LLM API settings (DeepSeek/Moonshot/Qwen/Zhipu/Ollama/OpenAI), task runner panel and user configuration.</Description>
+    <Categories>Other,AI</Categories>
+    <GalleryFlags>Public</GalleryFlags>
+    <Properties>
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.85.0"/>
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value=""/>
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value=""/>
+      <Property Id="Microsoft.VisualStudio.Code.LocalizedLanguages" Value=""/>
+    </Properties>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Code"/>
+  </Installation>
+  <Dependencies/>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.VsixManifest" Path="extension.vsixmanifest" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.VSIXPackage" Path="extension.vsixmanifest" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.ContentDetails" Path="extension/README.md" Addressable="true"/>
+  </Assets>
+</PackageManifest>

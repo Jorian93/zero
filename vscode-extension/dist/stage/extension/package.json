@@ -1,0 +1,100 @@
+{
+  "name": "zero",
+  "displayName": "Zero — 多 Agent 任务系统",
+  "description": "Zero 多 Agent 系统的 VS Code / Cursor 交互入口：一键安装 .zero 运行时、常见 LLM API 设置（DeepSeek/Moonshot/通义/智谱/Ollama/OpenAI）、任务运行面板与用户可修改配置。",
+  "version": "0.1.0",
+  "publisher": "Jorian93",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other", "AI"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "configuration": {
+      "title": "Zero",
+      "properties": {
+        "zero.llm.provider": {
+          "type": "string",
+          "enum": ["openai", "deepseek", "moonshot", "qwen", "zhipu", "ollama", "custom"],
+          "default": "deepseek",
+          "description": "LLM 服务商（决定 baseUrl/model 预设；均为 OpenAI 兼容接口）。API Key 请用命令 Zero: 设置 API Key（存入加密存储）。"
+        },
+        "zero.llm.baseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "覆盖服务商默认 baseUrl（留空使用预设；custom 必填），如 https://api.deepseek.com/v1"
+        },
+        "zero.llm.model": {
+          "type": "string",
+          "default": "",
+          "description": "模型名（留空使用服务商预设；custom 必填），如 deepseek-chat / qwen-plus / glm-4-flash"
+        },
+        "zero.llm.temperature": { "type": "number", "default": 0.2, "description": "采样温度" },
+        "zero.llm.maxTokens": { "type": "number", "default": 4096, "description": "单次回复最大 token" },
+        "zero.install.sourceUrl": {
+          "type": "string",
+          "default": "https://github.com/Jorian93/zero",
+          "description": "Zero 框架源仓库（网络安装用）"
+        },
+        "zero.install.branch": { "type": "string", "default": "main", "description": "源分支" },
+        "zero.install.localSource": {
+          "type": "string",
+          "default": "",
+          "description": "本地 Zero 仓库路径（设置后优先于网络下载，适合本机开发调试），如 d:\\workspace\\code\\zero"
+        },
+        "zero.install.proxy": {
+          "type": "string",
+          "default": "",
+          "description": "网络代理，如 http://127.0.0.1:7890（git 克隆与下载走此代理）"
+        },
+        "zero.install.mode": {
+          "type": "string",
+          "enum": ["local", "link"],
+          "default": "local",
+          "description": "local=完整安装 .zero 运行时；link=零拷贝引用 Zero 主仓库"
+        },
+        "zero.ide.wiring": { "type": "boolean", "default": true, "description": "安装时接入 IDE 自动识别（copilot-instructions.md / .clinerules / 聊天模式）" },
+        "zero.runner.enabled": { "type": "boolean", "default": true, "description": "启用内置运行器（用配置的 LLM 直接驱动 Zero 任务循环）" },
+        "zero.runner.maxIterations": { "type": "number", "default": 12, "description": "单次任务最大协调轮次" },
+        "zero.runner.autoApprove": { "type": "boolean", "default": false, "description": "自动批准命令执行（关闭时逐条弹窗确认）" },
+        "zero.runner.commandAllowPrefixes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["python .zero/", "python \"./.zero/", "python D:", "git status", "git log", "git diff", "git branch", "git ls-files", "dir ", "Get-ChildItem ", "Get-Content ", "type "],
+          "description": "允许自动执行的命令前缀白名单（不匹配的命令必须逐条批准）"
+        },
+        "zero.quality.passThreshold": { "type": "number", "default": 85, "description": "质量门禁：通过阈值（百分制）" },
+        "zero.quality.conditionalThreshold": { "type": "number", "default": 70, "description": "质量门禁：修复复审阈值" },
+        "zero.quality.reworkLimit": { "type": "number", "default": 2, "description": "重工次数上限" },
+        "zero.run.language": { "type": "string", "default": "zh", "description": "任务输出语言（zh/en）" }
+      }
+    },
+    "commands": [
+      { "command": "zero.install", "title": "安装 / 更新到当前工作区", "category": "Zero" },
+      { "command": "zero.verify", "title": "校验安装完整性", "category": "Zero" },
+      { "command": "zero.uninstall", "title": "从当前工作区卸载", "category": "Zero" },
+      { "command": "zero.newRun", "title": "新建 Zero 任务", "category": "Zero" },
+      { "command": "zero.resumeRun", "title": "恢复未完成 Run", "category": "Zero" },
+      { "command": "zero.openRunsFolder", "title": "打开 .zero/runs 目录", "category": "Zero" },
+      { "command": "zero.testLlm", "title": "测试 LLM 连接", "category": "Zero" },
+      { "command": "zero.setApiKey", "title": "设置 API Key", "category": "Zero" },
+      { "command": "zero.openSettingsPanel", "title": "打开设置面板", "category": "Zero" },
+      { "command": "zero.refresh", "title": "刷新", "category": "Zero" }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "zeroPanel", "title": "Zero", "icon": "media/zero.svg" }
+      ]
+    },
+    "views": {
+      "zeroPanel": [
+        { "id": "zeroStatus", "name": "状态与任务" }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "zero.refresh", "group": "navigation", "when": "view == zeroStatus" }
+      ]
+    }
+  }
+}

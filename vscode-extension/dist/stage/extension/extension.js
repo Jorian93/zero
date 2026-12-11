@@ -1,0 +1,868 @@
+'use strict';
+/**
+ * Zero — 多 Agent 任务系统 VS Code 扩展（交互入口）
+ * 职责：.zero 运行时安装/更新/校验、常见 LLM API 设置、任务运行面板、IDE 自动识别接线。
+ * 纯 JavaScript、零 npm 依赖（仅用 node 内置模块 + vscode API）。
+ */
+const vscode = require('vscode');
+const https = require('https');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { exec } = require('child_process');
+
+/** 服务商预设（均为 OpenAI 兼容 chat/completions 接口） */
+const PROVIDERS = {
+    openai:   { baseUrl: 'https://api.openai.com/v1',                    model: 'gpt-4o-mini' },
+    deepseek: { baseUrl: 'https://api.deepseek.com/v1',                  model: 'deepseek-chat' },
+    moonshot: { baseUrl: 'https://api.moonshot.cn/v1',                   model: 'moonshot-v1-8k' },
+    qwen:     { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+    zhipu:    { baseUrl: 'https://open.bigmodel.cn/api/paas/v4',         model: 'glm-4-flash' },
+    ollama:   { baseUrl: 'http://127.0.0.1:11434/v1',                    model: 'qwen2.5:7b' },
+    custom:   { baseUrl: '',                                             model: '' }
+};
+
+/** .zero 运行时包含的目录 */
+const RUNTIME_DIRS = ['agents', 'skills', 'scripts', 'hooks', 'plugins', 'knowledge', 'spec'];
+/** 重装时保留的自定义资产（相对 .zero 根） */
+const PRESERVE_TREES = ['agents/custom', 'skills/custom', 'hooks/custom', 'plugins', 'knowledge'];
+const PRESERVE_FILES = ['skills/index.json'];
+/** IDE 指令文件管理区块标记（与 install.py 保持一致） */
+const BLOCK_BEGIN = '<!-- zero:begin (Zero 安装器管理区块，勿手改；重装会原位替换) -->';
+const BLOCK_END = '<!-- zero:end -->';
+const SECRET_KEY = 'zero.llm.apiKey';
+
+let outChannel = null;
+let secrets = null;
+
+/** 输出日志到 Zero 输出通道 */
+function log(msg, level = 'INFO') {
+    const line = `[${new Date().toISOString()}] [${level}] ${msg}`;
+    if (!outChannel) { outChannel = vscode.window.createOutputChannel('Zero'); }
+    outChannel.appendLine(line);
+    if (level === 'ERROR') { console.error(line); }
+}
+
+/** 读取 Zero 配置项 */
+function cfg(section) {
+    return vscode.workspace.getConfiguration('zero').get(section);
+}
+
+/** 获取 API Key（SecretStorage 加密存储） */
+async function getApiKey() {
+    return secrets ? (await secrets.get(SECRET_KEY)) || '' : '';
+}
+
+/** exec 包装：shell 执行命令，返回 {code, out}（输出截断） */
+function execShell(cmd, cwd, timeoutMs = 180000) {
+    return new Promise((resolve) => {
+        exec(cmd, { cwd: cwd || os.tmpdir(), windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+            (err, stdout, stderr) => {
+                const out = ((stdout || '') + (stderr || '')).trim();
+                resolve({ code: err && err.code !== undefined ? err.code : (err ? 1 : 0), out: out.length > 8000 ? out.slice(0, 8000) + '...(截断)' : out });
+            });
+    });
+}
+
+/** 递归删除目录（容错） */
+function rmRf(p) {
+    try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
+}
+
+/** 递归拷贝目录（ignore 过滤函数：返回 true 表示跳过） */
+function copyTree(src, dst, ignore) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const name of fs.readdirSync(src)) {
+        if (ignore && ignore(name, src)) { continue; }
+        const s = path.join(src, name);
+        const d = path.join(dst, name);
+        if (fs.statSync(s).isDirectory()) { copyTree(s, d, ignore); }
+        else { fs.copyFileSync(s, d); }
+    }
+}
+
+/** 确保目录存在 */
+function ensureDir(p) { fs.mkdirSync(p, { recursive: true }); }
+
+/** 读 JSON 文件（容错返回 null） */
+function readJson(p) {
+    try { return JSON.parse(fs.readFileSync(p, 'utf-8')); } catch (e) { return null; }
+}
+
+/** 写 UTF-8 文本（统一 CRLF） */
+function writeText(p, text) {
+    ensureDir(path.dirname(p));
+    fs.writeFileSync(p, String(text).replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf-8');
+}
+
+/** 解析 LLM 连接参数：provider 预设 + 用户覆盖（baseUrl/model） */
+function resolveLlm() {
+    const provider = cfg('llm.provider') || 'deepseek';
+    const preset = PROVIDERS[provider] || PROVIDERS.custom;
+    const baseUrl = (cfg('llm.baseUrl') || preset.baseUrl || '').replace(/\/+$/, '');
+    const model = cfg('llm.model') || preset.model || '';
+    return { provider, baseUrl, model, temperature: cfg('llm.temperature') ?? 0.2, maxTokens: cfg('llm.maxTokens') ?? 4096 };
+}
+
+/** node http(s) JSON POST：返回 {status, json}（超时 120s；失败时 status=0） */
+function httpPostJson(url, headers, bodyObj, timeoutMs = 120000) {
+    return new Promise((resolve) => {
+        let u;
+        try { u = new URL(url); } catch (e) { return resolve({ status: 0, json: { error: 'URL 无效: ' + url } }); }
+        const lib = u.protocol === 'http:' ? http : https;
+        const payload = JSON.stringify(bodyObj);
+        const req = lib.request({
+            hostname: u.hostname, port: u.port || (u.protocol === 'http:' ? 80 : 443),
+            path: u.pathname + u.search, method: 'POST',
+            headers: Object.assign({ 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }, headers),
+            timeout: timeoutMs
+        }, (res) => {
+            let data = '';
+            res.on('data', (c) => { data += c; });
+            res.on('end', () => {
+                let json = null;
+                try { json = JSON.parse(data); } catch (e) { json = { raw: String(data).slice(0, 500) }; }
+                resolve({ status: res.statusCode, json });
+            });
+        });
+        req.on('timeout', () => { req.destroy(new Error('请求超时')); });
+        req.on('error', (e) => resolve({ status: 0, json: { error: String(e.message || e) } }));
+        req.write(payload);
+        req.end();
+    });
+}
+
+/** 调用 LLM chat/completions，返回助手文本（失败抛错，含状态码与摘要） */
+async function chatComplete(messages, maxTokensOverride) {
+    const llm = resolveLlm();
+    if (!llm.baseUrl || !llm.model) {
+        throw new Error('LLM 未配置完整（baseUrl/model 为空）：请打开 Zero 设置面板填写');
+    }
+    const key = await getApiKey();
+    const headers = { 'User-Agent': 'zero-vscode' };
+    if (key) { headers['Authorization'] = 'Bearer ' + key; }
+    const r = await httpPostJson(llm.baseUrl + '/chat/completions', headers, {
+        model: llm.model,
+        messages,
+        temperature: llm.temperature,
+        max_tokens: maxTokensOverride || llm.maxTokens
+    });
+    if (r.status !== 200) {
+        const detail = JSON.stringify(r.json).slice(0, 400);
+        throw new Error(`LLM HTTP ${r.status}: ${detail}`);
+    }
+    const choice = r.json && r.json.choices && r.json.choices[0];
+    const text = choice && choice.message && choice.message.content;
+    if (typeof text !== 'string') { throw new Error('LLM 响应缺少 choices[0].message.content'); }
+    return text;
+}
+
+/** 测试 LLM 连接：发送极小请求验证连通与鉴权 */
+async function testLlm() {
+    const llm = resolveLlm();
+    const key = await getApiKey();
+    if (!key && llm.provider !== 'ollama' && llm.provider !== 'custom') {
+        vscode.window.showWarningMessage('尚未设置 API Key：请执行命令「Zero: 设置 API Key」');
+        return false;
+    }
+    const text = await chatComplete([{ role: 'user', content: '回复两个字：正常' }], 16);
+    vscode.window.showInformationMessage(`Zero LLM 连接成功（${llm.provider} / ${llm.model}）：${String(text).trim().slice(0, 40)}`);
+    return true;
+}
+
+/** 获取 Zero 源根目录：localSource 优先 → git clone（代理）→ PowerShell zip 下载（代理） */
+async function fetchSource(runDir) {
+    // 0) 本地源优先（开发调试 / 离线安装）
+    const local = cfg('install.localSource');
+    if (local && fs.existsSync(path.join(local, 'agents'))) {
+        log('使用本地源: ' + local);
+        return { root: local, via: 'local', tmp: null };
+    }
+    const sourceUrl = cfg('install.sourceUrl') || 'https://github.com/Jorian93/zero';
+    const branch = cfg('install.branch') || 'main';
+    const proxy = cfg('install.proxy') || '';
+    const tmp = path.join(os.tmpdir(), 'zero-src-' + Date.now());
+    ensureDir(tmp);
+    // 1) git 克隆（--depth 1，代理可选）
+    const proxyArgs = proxy ? `-c http.proxy=${proxy} -c https.proxy=${proxy}` : '';
+    const r = await execShell(
+        `git ${proxyArgs} clone --depth 1 --branch ${branch} ${sourceUrl} "${path.join(tmp, 'repo')}"`,
+        tmp, 300000);
+    if (r.code === 0 && fs.existsSync(path.join(tmp, 'repo', 'agents'))) {
+        log('源获取方式: git clone');
+        return { root: path.join(tmp, 'repo'), via: 'git', tmp };
+    }
+    log('git 克隆失败(code=' + r.code + '): ' + r.out.slice(0, 200) + '，改用 zip 下载', 'WARN');
+    // 2) PowerShell 下载 zip 归档 + 解压（无需 git）
+    const zipUrl = `${sourceUrl}/archive/refs/heads/${branch}.zip`;
+    const zipPath = path.join(tmp, 'src.zip');
+    const proxyArg = proxy ? ` -Proxy ${proxy}` : '';
+    const dl = await execShell(
+        `powershell -NoProfile -Command "Invoke-WebRequest '${zipUrl}' -OutFile '${zipPath}'${proxyArg} -UseBasicParsing"`,
+        tmp, 300000);
+    const up = await execShell(
+        `powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${tmp}' -Force"`,
+        tmp, 180000);
+    const inner = path.join(tmp, 'zero-' + branch);
+    if (up.code === 0 && fs.existsSync(path.join(inner, 'agents'))) {
+        log('源获取方式: zip 归档');
+        return { root: inner, via: 'zip', tmp };
+    }
+    rmRf(tmp);
+    throw new Error(`获取源失败：git 与 zip 下载均不可用（检查网络/代理设置）。git: ${r.out.slice(0, 120)} | zip: ${up.out.slice(0, 120)}`);
+}
+
+/** 安装/更新 .zero 到工作区（--force 语义由调用方把关；保留自定义资产） */
+function installLocal(target, srcRoot, mode) {
+    const zeroDir = path.join(target, '.zero');
+    const saved = [];
+    if (fs.existsSync(zeroDir)) {
+        // 暂存自定义资产
+        for (const rel of PRESERVE_TREES) {
+            const src = path.join(zero_dir_safe(zeroDir, rel));
+            if (fs.existsSync(src)) {
+                const dst = path.join(zero_dir_safe(tmpBase(target), rel));
+                ensureDir(path.dirname(dst));
+                fs.renameSync(src, dst);
+                saved.push([dst, rel]);
+            }
+        }
+        for (const rel of PRESERVE_FILES) {
+            const src = path.join(zero_dir_safe(zeroDir, rel));
+            if (fs.existsSync(src)) {
+                const dst = path.join(zero_dir_safe(tmpBase(target), rel));
+                ensureDir(path.dirname(dst));
+                fs.renameSync(src, dst);
+                saved.push([dst, rel]);
+            }
+        }
+        rmRf(zero_dir_safe(zeroDir, '.'));
+    }
+    ensureDir(zeroDir);
+    // 复制运行时目录
+    for (const d of RUNTIME_DIRS) {
+        const src = path.join(srcRoot, d);
+        if (fs.existsSync(src)) { copyTree(src, path.join(zeroDir, d), (n, dir) => ignoreNames(n)); }
+    }
+    if (fs.existsSync(path.join(srcRoot, 'README.md'))) {
+        fs.copyFileSync(path.join(srcRoot, 'README.md'), path.join(zeroDir, 'README.md'));
+    }
+    // 恢复自定义资产（覆盖同名新拷贝）
+    const restored = [];
+    for (const [tmpPath, rel] of saved) {
+        const dst = path.join(zero_dir_safe(zeroDir, rel));
+        ensureDir(path.dirname(dst));
+        if (fs.existsSync(dst)) { rmRf(dst); }
+        fs.renameSync(tmpPath, dst);
+        restored.push(rel);
+    }
+    rmRf(tmpBase(target));
+    // 路径改写（引导词/README 中源根路径 → .zero）
+    const patched = [];
+    for (const rel of ['spec/prompt/zero-bootstrap.md', 'README.md']) {
+        const p = path.join(zeroDir, ...rel.split('/'));
+        if (fs.existsSync(p)) {
+            const text = fs.readFileSync(p, 'utf-8');
+            if (text.includes(srcRoot)) {
+                writeText(p, text.split(srcRoot).join(zeroDir));
+                patched.push(rel);
+            }
+        }
+    }
+    // 引导词副本置于项目根（便于发现）
+    const bootstrapSrc = path.join(zeroDir, 'spec', 'prompt', 'zero-bootstrap.md');
+    const topBootstrap = path.join(target, 'zero-bootstrap.md');
+    if (fs.existsSync(bootstrapSrc)) { fs.copyFileSync(bootstrapSrc, topBootstrap); }
+    return { zeroDir, copiedFiles: countFiles(zeroDir), patched, restored, topBootstrap };
+}
+
+// 辅助：拼接 .zero 内相对路径
+function zero_dir_safe(zeroDir, rel) { return path.join(zeroDir, ...rel.split('/')); }
+// 辅助：暂存根目录
+function tmpBase(target) { return path.join(os.tmpdir(), 'zero-vsc-' + path.basename(target)); }
+// 辅助：忽略名集合
+function ignoreNames(n) {
+    return ['.git', '.zero', '__pycache__', '.vscode', '.idea'].includes(n)
+        || n.endsWith('.pyc') || n.endsWith('.log') || n === '.probe.txt';
+}
+// 辅助：统计文件数
+function countFiles(root) {
+    let n = 0;
+    const walk = (d) => { for (const f of fs.readdirSync(d)) { const p = path.join(d, f); if (fs.statSync(p).isDirectory()) { walk(p); } else { n++; } } };
+    walk(root);
+    return n;
+}
+
+/** 生成 IDE 管理区块（zroot = 框架根：local 为 .zero） */
+function zeroBlock(zroot) {
+    const z = zroot.replace(/\\/g, '/');
+    return [
+        BLOCK_BEGIN,
+        '# Zero 多 Agent 协作系统',
+        '',
+        '本项目已安装 Zero（运行时位于 `' + z + '/`）。当用户消息以 `[ZERO]` 开头、或明确要求使用 Zero / 多 Agent 流程时，按以下协议工作（普通小改动无需启用）：',
+        '',
+        '1. 读取 `' + z + '/agents/zero.md` 作为协调协议：任务分类 → 动态装配 Agent 队列 → 串行调度 → 100 分制质量门禁 → 知识沉淀。',
+        '2. 运行态写入 `.zero/runs/{runId}/`，按 `' + z + '/spec/protocol.md` 维护 run.json（支持断点续跑）。',
+        '3. 扮演队列中的 Agent：读取 `' + z + '/agents/` 下对应角色定义（含 `agents/custom/` 与 `plugins/*/agents/` 自定义 Agent）；技能编排依据 `' + z + '/skills/*.yaml`。',
+        '4. 现实操作一律调用 `' + z + '/scripts/` 下的 Python 脚本（stdout 末行 JSON 为结果）：分析阶段先跑 `scripts/search/batch_search.py`；评分必须真实执行 `scripts/lib/score.py`，禁止口头打分。',
+        '5. 安全约束：不修改端口/默认配置；push/删分支/发布须经用户确认；未完成 Run 先询问是否续跑。',
+        '',
+        '完整引导词：`' + z + '/spec/prompt/zero-bootstrap.md`',
+        BLOCK_END
+    ].join('\n');
+}
+
+/** 生成 Copilot 聊天模式定义（VS Code 1.101+） */
+function chatModeText(zroot) {
+    const z = zroot.replace(/\\/g, '/');
+    return [
+        '---',
+        "description: 'Zero：多 Agent 协调模式（任务分类 → 动态 Agent 队列 → 100 分制质量门禁 → 知识沉淀）'",
+        '---',
+        '你是 Zero 协调器。读取 ' + z + '/agents/zero.md 并严格按其协议接管当前任务。',
+        '运行态写入 .zero/runs/{runId}/（run.json 按 ' + z + '/spec/protocol.md）。',
+        '经终端运行 ' + z + '/scripts/ 下的 Python 脚本（stdout 末行 JSON 为结果）。',
+        '评分真实执行 scripts/lib/score.py；安全约束：不改端口/默认配置，危险操作先确认。',
+        '完整协议：' + z + '/spec/prompt/zero-bootstrap.md'
+    ].join('\n');
+}
+
+/** 合并管理区块进 Markdown：已有标记则原位替换，否则追加。返回 created|replaced|appended */
+function mergeBlock(p, block) {
+    if (!fs.existsSync(p)) {
+        ensureDir(path.dirname(p));
+        writeText(p, block + '\n');
+        return 'created';
+    }
+    const text = fs.readFileSync(p, 'utf-8');
+    const b = text.indexOf(BLOCK_BEGIN), e = text.indexOf(BLOCK_END);
+    let out, action;
+    if (b !== -1 && e > b) { out = text.slice(0, b) + block + text.slice(e + BLOCK_END.length); action = 'replaced'; }
+    else { out = text.replace(/\s+$/, '') + '\n\n' + block + '\n'; action = 'appended'; }
+    writeText(p, out);
+    return action;
+}
+
+/** 按标记移除区块；文件变空则删除。返回 removed-file|cleaned|untouched|absent */
+function removeBlock(p) {
+    if (!fs.existsSync(p)) { return 'absent'; }
+    const text = fs.readFileSync(p, 'utf-8');
+    const b = text.indexOf(BLOCK_BEGIN), e = text.indexOf(BLOCK_END);
+    if (b === -1 || e === -1 || e < b) { return 'untouched'; }
+    const rest = (text.slice(0, b) + text.slice(e + BLOCK_END.length)).trim();
+    if (!rest) { fs.rmSync(p); return 'removed-file'; }
+    writeText(p, rest + '\n');
+    return 'cleaned';
+}
+
+/** IDE 接线：Copilot 指令 + 聊天模式 + Cline 规则（幂等） */
+function wireIde(ws, zroot) {
+    const s = {};
+    s.copilot = mergeBlock(path.join(ws, '.github', 'copilot-instructions.md'), zeroBlock(zroot));
+    const clineDir = path.join(ws, '.clinerules');
+    if (fs.existsSync(clineDir) && fs.statSync(clineDir).isDirectory()) {
+        writeText(path.join(clineDir, 'zero.md'), zeroBlock(zroot) + '\n');
+        s.cline = 'dir:.clinerules/zero.md';
+    } else {
+        s.cline = mergeBlock(clineDir, zeroBlock(zroot));
+    }
+    const cmDir = path.join(ws, '.github', 'chatmodes');
+    ensureDir(cmDir);
+    writeText(path.join(cmDir, 'zero.chatmode.md'), chatModeText(zroot) + '\n');
+    s.chatmode = 'created';
+    return s;
+}
+
+/** 卸载时清理 IDE 接线（按标记；用户自有内容不动） */
+function unwireIde(ws) {
+    const s = {};
+    s.copilot = removeBlock(path.join(ws, '.github', 'copilot-instructions.md'));
+    const zmd = path.join(ws, '.clinerules', 'zero.md');
+    if (fs.existsSync(zmd)) { fs.rmSync(zmd); s.cline = 'removed:.clinerules/zero.md'; }
+    else { s.cline = removeBlock(path.join(ws, '.clinerules')); }
+    const cm = path.join(ws, '.github', 'chatmodes', 'zero.chatmode.md');
+    if (fs.existsSync(cm)) { fs.rmSync(cm); s.chatmode = 'removed'; } else { s.chatmode = 'absent'; }
+    return s;
+}
+
+/** 校验安装完整性：关键文件 + agents/skills 计数 */
+function verifyInstall(zeroDir) {
+    const need = ['agents/zero.md', 'skills/index.json', 'scripts/lib/zcommon.py', 'scripts/lib/zagents.py',
+        'scripts/search/batch_search.py', 'spec/prompt/zero-bootstrap.md'];
+    const missing = need.filter((rel) => !fs.existsSync(path.join(zeroDir, ...rel.split('/'))));
+    let agents = 0, skills = 0;
+    try { agents = fs.readdirSync(path.join(zeroDir, 'agents')).filter((f) => f.endsWith('.md')).length; } catch (e) { /* 忽略 */ }
+    try { skills = fs.readdirSync(path.join(zeroDir, 'skills')).filter((f) => f.endsWith('.yaml')).length; } catch (e) { /* 忽略 */ }
+    return { ok: missing.length === 0, missing, agents, skills };
+}
+
+/** 当前工作区根（未打开则 null） */
+function workspaceRoot() {
+    const folders = vscode.workspace.workspaceFolders;
+    return folders && folders.length ? folders[0].uri.fsPath : null;
+}
+
+/** .zero 目录（工作区根下） */
+function zeroDirOf(ws) { return path.join(ws, '.zero'); }
+
+/** 列出全部 Run（按修改时间倒序） */
+function listRuns(ws) {
+    const runsDir = path.join(ws, '.zero', 'runs');
+    const out = [];
+    if (!fs.existsSync(runsDir)) { return out; }
+    for (const id of fs.readdirSync(runsDir)) {
+        const dir = path.join(runsDir, id);
+        const rj = path.join(dir, 'run.json');
+        if (!fs.existsSync(rj)) { continue; }
+        const meta = readJson(rj) || {};
+        out.push({ id, state: meta.state || '?', dir, mtime: fs.statSync(rj).mtimeMs });
+    }
+    return out.sort((a, b) => b.mtime - a.mtime);
+}
+
+/** 生成 runId：yyyyMMdd-HHmmss-分类-短码 */
+function makeRunId(classification) {
+    const d = new Date();
+    const ts = d.getFullYear().toString() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0')
+        + '-' + String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0') + String(d.getSeconds()).padStart(2, '0');
+    const cls = classification || 'GENERAL';
+    return `${ts}-${cls}-run`;
+}
+
+/** 命令是否命中白名单前缀 */
+function inWhitelist(cmd) {
+    const list = cfg('runner.commandAllowPrefixes') || [];
+    return list.some((p) => cmd.startsWith(p));
+}
+
+/** 命令执行审批：返回 'allow' | 'skip' | 'abort'（autoApprove 且在白名单时直接 allow） */
+async function approveCommand(cmd) {
+    const auto = cfg('runner.autoApprove');
+    const safe = inWhitelist(cmd);
+    if (auto && safe) { return 'allow'; }
+    const pick = await vscode.window.showWarningMessage(
+        `Zero 请求执行命令：\n${cmd}` + (safe ? '' : '\n⚠️ 该命令不在白名单内'),
+        { modal: false }, '允许', '本会话总是允许', '跳过', '中止任务');
+    if (pick === '允许' || pick === '本会话总是允许') { return 'allow'; }
+    if (pick === '跳过') { return 'skip'; }
+    return 'abort';
+}
+
+/** 追加运行记录到 transcript.md */
+function appendTranscript(runDir, role, content) {
+    const p = path.join(runDir, 'transcript.md');
+    const stamp = new Date().toISOString();
+    fs.appendFileSync(p, `\n\n### [${stamp}] ${role}\n\n${content}\n`, 'utf-8');
+}
+
+/** 更新 run.json 指定字段 */
+function updateRunJson(runDir, patch) {
+    const p = path.join(runDir, 'run.json');
+    const meta = readJson(p) || {};
+    Object.assign(meta, patch, { updatedAt: new Date().toISOString() });
+    writeText(p, JSON.stringify(meta, null, 2));
+}
+
+/** 构造运行器系统提示（zero.md 协议 + 命令协议 + 白名单） */
+function buildSystemPrompt(zeroDir) {
+    let protocol = '';
+    const zp = path.join(zeroDir, 'agents', 'zero.md');
+    if (fs.existsSync(zp)) { protocol = fs.readFileSync(zp, 'utf-8').slice(0, 12000); }
+    const whitelist = (cfg('runner.commandAllowPrefixes') || []).join(' | ');
+    return [
+        '你是 Zero 多 Agent 系统的协调器，运行在 VS Code 扩展的轻量运行器中（lite 模式）。',
+        '以下是 Zero 协议全文（遵守其分类/队列/调度/门禁思想，但以 lite 运行器能力为限）：',
+        '====== 协议开始 ======', protocol, '====== 协议结束 ======',
+        '',
+        '## 运行器能力与输出协议（严格遵守）',
+        '每轮回复你可以使用以下指令（每行一条）：',
+        '- `[CMD] <shell 命令>`：执行命令。仅允许白名单前缀：' + whitelist,
+        '- `[WRITE] <工作区相对路径>`：随后必须紧跟一个 ``` 围栏代码块作为完整文件内容（覆盖写入；禁止绝对路径与 ../ 越界）。',
+        '- `[DONE] <总结>`：任务完成，输出总结（扩展会写入 final-report.md）。',
+        '规则：不要伪造命令执行结果；等待每轮结果再继续；输出使用中文；',
+        '第一轮请先输出「分类/复杂度/Agent 队列」的计划文本；完成后务必输出 [DONE]。'
+    ].join('\n');
+}
+
+/** 新建任务运行入口 */
+async function newRun() {
+    const ws = workspaceRoot();
+    if (!ws) { vscode.window.showWarningMessage('请先打开一个工作区文件夹'); return; }
+    const zDir = zeroDirOf(ws);
+    if (!fs.existsSync(path.join(zDir, 'agents'))) {
+        vscode.window.showWarningMessage('当前工作区未安装 Zero：请先执行「Zero: 安装 / 更新到当前工作区」');
+        return;
+    }
+    if (!cfg('runner.enabled')) {
+        vscode.window.showWarningMessage('内置运行器已关闭（zero.runner.enabled=false），请使用引导词方式配合 Copilot/Cline');
+        return;
+    }
+    const task = await vscode.window.showInputBox({
+        prompt: '输入 Zero 任务描述',
+        placeHolder: '例如：分析本项目的目录结构并输出概览报告'
+    });
+    if (!task) { return; }
+    const runDir = path.join(zDir, 'runs', makeRunId(null));
+    ensureDir(runDir);
+    updateRunJson(runDir, { runId: path.basename(runDir), task, state: 'RECEIVED', createdAt: new Date().toISOString() });
+    appendTranscript(runDir, 'user', task);
+    await runnerLoop(ws, runDir, task, false);
+}
+
+/** 恢复未完成 Run（未达 ARCHIVED/DONE/ABORTED 的均可续跑） */
+async function resumeRun() {
+    const ws = workspaceRoot();
+    if (!ws) { return; }
+    const runs = listRuns(ws).filter((r) => !['ARCHIVED', 'DONE', 'ABORTED'].includes(r.state));
+    if (!runs.length) { vscode.window.showInformationMessage('没有未完成的 Run'); return; }
+    const pick = await vscode.window.showQuickPick(
+        runs.map((r) => ({ label: `${r.id}（${r.state}）`, run: r })),
+        { placeHolder: '选择要恢复的 Run' });
+    if (!pick) { return; }
+    const transcriptPath = path.join(pick.run.dir, 'transcript.md');
+    const tail = fs.existsSync(transcriptPath) ? fs.readFileSync(transcriptPath, 'utf-8').slice(-3000) : '';
+    const task = (readJson(path.join(pick.run.dir, 'run.json')) || {}).task || '继续之前的任务';
+    await runnerLoop(ws, pick.run.dir, task + '\n\n（续跑上下文——最近记录）\n' + tail, true);
+}
+
+/** 运行器主循环：LLM 协调 → 解析指令 → 审批执行 → 回喂结果 → 直至 [DONE] 或超限 */
+async function runnerLoop(ws, runDir, task, resume) {
+    const zDir = zeroDirOf(ws);
+    const maxIter = cfg('runner.maxIterations') ?? 12;
+    updateRunJson(runDir, { state: 'CLASSIFIED' });
+    const messages = [
+        { role: 'system', content: buildSystemPrompt(zDir) },
+        { role: 'user', content: (resume ? '继续之前的任务（附最近上下文）：\n' : '') + task }
+    ];
+    let allowAll = false;
+    for (let iter = 1; iter <= maxIter; iter++) {
+        vscode.window.setStatusBarMessage(`Zero 运行中（第 ${iter}/${maxIter} 轮）…`, 3000);
+        let text = '';
+        try { text = await chatComplete(messages); }
+        catch (e) {
+            log('LLM 调用失败: ' + e.message, 'ERROR');
+            vscode.window.showErrorMessage('Zero 运行失败: ' + e.message);
+            updateRunJson(runDir, { state: 'ABORTED' });
+            appendTranscript(runDir, 'error', String(e.message));
+            return;
+        }
+        appendTranscript(runDir, 'assistant', text);
+        messages.push({ role: 'assistant', content: text });
+        // —— 解析并执行指令 ——
+        const results = [];
+        let didAction = false;
+        for (const raw of text.split(/\r?\n/)) {
+            const line = raw.trim();
+            if (line.startsWith('[CMD]')) {
+                const cmd = line.slice(5).trim();
+                const verdict = allowAll ? 'allow' : await approveCommand(cmd);
+                if (verdict === 'abort') {
+                    updateRunJson(runDir, { state: 'ABORTED' });
+                    appendTranscript(runDir, 'system', '用户中止');
+                    vscode.window.showWarningMessage('任务已中止');
+                    return;
+                }
+                if (verdict === 'skip') { results.push(`[跳过] ${cmd}`); continue; }
+                if (verdict === '本会话总是允许') { allowAll = true; }
+                const r = await execShell(cmd, ws, 180000);
+                didAction = true;
+                results.push(`$ ${cmd}\n(exit=${r.code})\n${r.out.slice(0, 4000)}`);
+            } else if (line.startsWith('[WRITE]')) {
+                const rel = line.slice(7).trim().replace(/^["']|["']$/g, '');
+                // 路径安全：仅允许工作区内相对路径
+                if (path.isAbsolute(rel) || rel.includes('..')) {
+                    results.push(`[拒绝写入] ${rel}（绝对路径/越界）`);
+                    continue;
+                }
+                const verdict = allowAll ? 'allow' : await approveCommand(`写入文件 ${rel}`);
+                if (verdict === 'abort') { updateRunJson(runDir, { state: 'ABORTED' }); return; }
+                if (verdict === 'skip') { results.push(`[跳过写入] ${rel}`); continue; }
+                if (verdict === '本会话总是允许') { allowAll = true; }
+                // 提取该行之后的第一个 ``` 围栏内容作为文件内容
+                const idx = text.indexOf(line) + line.length;
+                const fence = /```[a-zA-Z0-9]*\r?\n([\s\S]*?)```/.exec(text.slice(idx));
+                if (!fence) { results.push(`[写入失败] ${rel}（未找到代码围栏）`); continue; }
+                writeText(path.join(ws, rel), fence[1]);
+                didAction = true;
+                results.push(`[已写入] ${rel}（${fence[1].length} 字符）`);
+            } else if (line.startsWith('[DONE]')) {
+                writeText(path.join(runDir, 'final-report.md'), text);
+            }
+        }
+        // —— 状态推进与完成判定 ——
+        const done = text.includes('[DONE]');
+        updateRunJson(runDir, { state: done ? 'ARCHIVED' : (didAction ? 'EXECUTING' : 'CLASSIFIED') });
+        if (done) {
+            appendTranscript(runDir, 'system', '任务完成');
+            vscode.window.showInformationMessage(`Zero 任务完成，报告见 ${path.join(runDir, 'final-report.md')}`);
+            return;
+        }
+        messages.push({ role: 'user', content: '命令执行结果：\n' + (results.join('\n\n') || '（本轮无指令，请继续或输出 [DONE]）') + `\n\n已执行轮次 ${iter}/${maxIter}。` });
+    }
+    updateRunJson(runDir, { state: 'ABORTED' });
+    vscode.window.showWarningMessage(`超过最大轮次（${maxIter}），任务标记为 ABORTED（可从侧边栏恢复）`);
+}
+
+/** 侧边栏树节点 */
+class ZeroNode extends vscode.TreeItem {
+    constructor(label, opts = {}) {
+        super(label, vscode.TreeItemCollapsibleState.None);
+        Object.assign(this, opts);
+    }
+}
+
+/** 侧边栏数据源：安装状态 / LLM 状态 / 快捷操作 / 运行记录 */
+class ZeroTreeProvider {
+    constructor() {
+        this._emitter = new vscode.EventEmitter();
+        this.onDidChangeTreeData = this._emitter.event;
+    }
+    refresh() { this._emitter.fire(); }
+    getTreeItem(node) { return node; }
+    getChildren(el) {
+        if (el && el.children) { return el.children; }
+        const ws = workspaceRoot();
+        if (!ws) { return [new ZeroNode('⚠️ 请先打开一个工作区文件夹')]; }
+        const zDir = zeroDirOf(ws);
+        const installed = fs.existsSync(path.join(zDir, 'agents'));
+        const nodes = [];
+        if (!installed) {
+            nodes.push(new ZeroNode('❌ 当前工作区未安装 Zero（点下方「安装」）'));
+        } else {
+            const v = verifyInstall(zDir);
+            nodes.push(new ZeroNode(v.ok
+                ? `✅ 已安装（agents ${v.agents} / skills ${v.skills}）`
+                : `⚠️ 安装异常，缺失: ${v.missing.join(', ')}`));
+        }
+        const llm = resolveLlm();
+        nodes.push(new ZeroNode(`🤖 LLM: ${llm.provider} / ${llm.model || '未设置模型'}`));
+        const runs = listRuns(ws);
+        nodes.push(new ZeroNode(`📂 运行记录（${runs.length}）`));
+        for (const r of runs.slice(0, 20)) {
+            const item = new ZeroNode(`　${r.id}（${r.state}）`);
+            item.command = { command: 'zero.openRunDir', title: '打开 Run 目录', arguments: [r.dir] };
+            nodes.push(item);
+        }
+        // 快捷操作
+        const ops = [
+            ['⚡ 安装 / 更新到当前工作区', 'zero.install'],
+            ['✅ 校验安装完整性', 'zero.verify'],
+            ['🚀 新建 Zero 任务', 'zero.newRun'],
+            ['↩️ 恢复未完成 Run', 'zero.resumeRun'],
+            ['🔑 设置 API Key', 'zero.setApiKey'],
+            ['🧪 测试 LLM 连接', 'zero.testLlm'],
+            ['⚙️ 打开设置面板', 'zero.openSettingsPanel'],
+            ['🗑️ 从工作区卸载', 'zero.uninstall']
+        ];
+        for (const [label, cmd] of ops) {
+            const item = new ZeroNode(label);
+            item.command = { command: cmd, title: label };
+            nodes.push(item);
+        }
+        return nodes;
+    }
+}
+
+/** 设置面板：LLM API + 安装/运行配置表单（Webview，写入 settings + SecretStorage） */
+function openSettingsPanel() {
+    const llm = resolveLlm();
+    const panel = vscode.window.createWebviewPanel('zeroSettings', 'Zero 设置', vscode.ViewColumn.One, { enableScripts: true });
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const providers = Object.keys(PROVIDERS);
+    const html = [];
+    html.push('<!DOCTYPE html><html><head><meta charset="utf-8"><style>');
+    html.push('body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;font-size:13px;max-width:640px}');
+    html.push('h3{border-bottom:1px solid var(--vscode-panel-border);padding-bottom:4px}');
+    html.push('label{display:block;margin:10px 0 2px}input,select{width:100%;box-sizing:border-box;padding:4px;background:var(--vscode-input-background);color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border)}');
+    html.push('.row{display:flex;gap:8px}.row>div{flex:1}');
+    html.push('button{margin-top:12px;padding:6px 14px;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:none;cursor:pointer}');
+    html.push('#msg{margin-top:10px;white-space:pre-wrap;color:var(--vscode-descriptionForeground)}');
+    html.push('</style></head><body>');
+    html.push('<h3>LLM API 设置</h3>');
+    html.push('<label>服务商</label><select id="provider">' +
+        providers.map((p) => `<option value="${p}" ${llm.provider === p ? 'selected' : ''}>${p}</option>`).join('') + '</select>');
+    html.push('<label>baseUrl（留空使用服务商预设）</label><input id="baseUrl" value="' + esc(cfg('llm.baseUrl')) + '" placeholder="https://api.deepseek.com/v1">');
+    html.push('<label>模型（留空使用预设）</label><input id="model" value="' + esc(cfg('llm.model')) + '" placeholder="deepseek-chat">');
+    html.push('<div class="row"><div><label>温度</label><input id="temperature" type="number" step="0.1" value="' + (cfg('llm.temperature') ?? 0.2) + '"></div>');
+    html.push('<div><label>maxTokens</label><input id="maxTokens" type="number" value="' + (cfg('llm.maxTokens') ?? 4096) + '"></div></div>');
+    html.push('<label>API Key（写入加密存储，不落盘明文；已设置则留空保持不变）</label><input id="apiKey" type="password">');
+    html.push('<button id="applyLlm">应用 LLM 设置</button>');
+    html.push('<h3>安装与网络</h3>');
+    html.push('<label>源仓库</label><input id="sourceUrl" value="' + esc(cfg('install.sourceUrl')) + '">');
+    html.push('<div class="row"><div><label>分支</label><input id="branch" value="' + esc(cfg('install.branch')) + '"></div>');
+    html.push('<div><label>代理（可选）</label><input id="proxy" value="' + esc(cfg('install.proxy')) + '" placeholder="http://127.0.0.1:7890"></div></div>');
+    html.push('<label>本地 Zero 仓库路径（优先于网络，可留空）</label><input id="localSource" value="' + esc(cfg('install.localSource')) + '">');
+    html.push('<h3>运行器与质量门禁</h3>');
+    html.push('<div class="row"><div><label>最大轮次</label><input id="maxIterations" type="number" value="' + (cfg('runner.maxIterations') ?? 12) + '"></div>');
+    html.push('<div><label>通过阈值</label><input id="passThreshold" type="number" value="' + (cfg('quality.passThreshold') ?? 85) + '"></div></div>');
+    html.push('<label><input type="checkbox" id="autoApprove" ' + (cfg('runner.autoApprove') ? 'checked' : '') + '> 自动批准白名单内命令</label>');
+    html.push('<label><input type="checkbox" id="ideWiring" ' + (cfg('ide.wiring') ? 'checked' : '') + '> 安装时接入 IDE 自动识别</label>');
+    html.push('<button id="applyOther">应用安装/运行配置</button>');
+    html.push('<div id="msg"></div>');
+    html.push('<script>const vsapi = acquireVsCodeApi();');
+    html.push('function val(id){return document.getElementById(id).value;}');
+    html.push('function num(id){return parseFloat(document.getElementById(id).value)||0;}');
+    html.push('function chk(id){return document.getElementById(id).checked;}');
+    html.push('document.getElementById("applyLlm").onclick = () => vsapi.postMessage({type:"applyLlm", v:{');
+    html.push(' provider: val("provider"), baseUrl: val("baseUrl"), model: val("model"),');
+    html.push(' temperature: num("temperature"), maxTokens: num("maxTokens"), apiKey: val("apiKey") }});');
+    html.push('document.getElementById("applyOther").onclick = () => vsapi.postMessage({type:"applyOther", v:{');
+    html.push(' sourceUrl: val("sourceUrl"), branch: val("branch"), proxy: val("proxy"), localSource: val("localSource"),');
+    html.push(' maxIterations: num("maxIterations"), passThreshold: num("passThreshold"),');
+    html.push(' autoApprove: chk("autoApprove"), ideWiring: chk("ideWiring") }});');
+    html.push('window.addEventListener("message", (e) => { document.getElementById("msg").textContent = e.data.text || ""; });</script>');
+    html.push('</body></html>');
+    panel.webview.html = html.join('\n');
+    // 表单消息处理：写 settings / SecretStorage
+    panel.webview.onDidReceiveMessage(async (m) => {
+        const wcfg = vscode.workspace.getConfiguration('zero');
+        if (m.type === 'applyLlm') {
+            const v = m.v;
+            await wcfg.update('llm.provider', v.provider, vscode.ConfigurationTarget.Global);
+            await wcfg.update('llm.baseUrl', v.baseUrl, vscode.ConfigurationTarget.Global);
+            await wcfg.update('llm.model', v.model, vscode.ConfigurationTarget.Global);
+            await wcfg.update('llm.temperature', v.temperature, vscode.ConfigurationTarget.Global);
+            await wcfg.update('llm.maxTokens', v.maxTokens, vscode.ConfigurationTarget.Global);
+            if (v.apiKey) { await secrets.store(SECRET_KEY, v.apiKey); }
+            panel.webview.postMessage({ text: '✅ LLM 设置已应用（API Key 已存入加密存储）；可用命令「Zero: 测试 LLM 连接」验证' });
+            log('LLM 设置已更新: provider=' + v.provider + ' model=' + v.model);
+        } else if (m.type === 'applyOther') {
+            const map = {
+                'install.sourceUrl': m.v.sourceUrl, 'install.branch': m.v.branch,
+                'install.proxy': m.v.proxy, 'install.localSource': m.v.localSource,
+                'runner.maxIterations': m.v.maxIterations, 'quality.passThreshold': m.v.passThreshold,
+                'runner.autoApprove': m.v.autoApprove, 'ide.wiring': m.v.ideWiring
+            };
+            for (const [k, val] of Object.entries(map)) {
+                await wcfg.update(k, val, vscode.ConfigurationTarget.Global);
+            }
+            panel.webview.postMessage({ text: '✅ 安装/运行配置已应用' });
+            log('安装与运行配置已更新');
+        }
+    });
+}
+
+/** 扩展激活：初始化存储、注册命令与侧边栏视图 */
+function activate(context) {
+    secrets = context.secrets;
+    log('Zero 扩展已激活');
+
+    const provider = new ZeroTreeProvider();
+    context.subscriptions.push(vscode.window.registerTreeDataProvider('zeroStatus', provider));
+
+    // 刷新侧边栏
+    context.subscriptions.push(vscode.commands.registerCommand('zero.refresh', () => provider.refresh()));
+
+    // 安装 / 更新到当前工作区（网络三级兜底：localSource → git clone → zip）
+    context.subscriptions.push(vscode.commands.registerCommand('zero.install', async () => {
+        const ws = workspaceRoot();
+        if (!ws) { vscode.window.showWarningMessage('请先打开一个工作区文件夹'); return; }
+        try {
+            const info = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: 'Zero: 正在安装/更新 .zero 运行时…', cancellable: false },
+                async () => {
+                    const src = await fetchSource();
+                    const res = installLocal(ws, src.root, cfg('install.mode'));
+                    // 运行态目录 + gitignore 条目
+                    const runsDir = path.join(ws, '.zero', 'runs');
+                    ensureDir(runsDir);
+                    ensureDir(path.join(ws, '.zero', 'logs'));
+                    const giPath = path.join(ws, '.gitignore');
+                    const entries = ['.zero/runs/', '.zero/logs/'];
+                    if (fs.existsSync(giPath)) {
+                        const lines = fs.readFileSync(giPath, 'utf-8').split(/\r?\n/).map((x) => x.trim());
+                        const missing = entries.filter((e) => !lines.includes(e));
+                        if (missing.length) { fs.appendFileSync(giPath, '\n# Zero 运行态\n' + missing.join('\n') + '\n', 'utf-8'); }
+                    } else {
+                        writeText(giPath, '# Zero 运行态（任务工件与日志）\n' + entries.join('\n') + '\n');
+                    }
+                    // IDE 自动识别接线（zroot = .zero）
+                    const ide = cfg('ide.wiring') ? wireIde(ws, '.zero') : {};
+                    const v = verifyInstall(res.zeroDir);
+                    return { res, v, ide };
+                });
+            const ok = info.v.ok;
+            provider.refresh();
+            const msg = `Zero 安装${ok ? '成功' : '完成（自检异常）'}：${info.res.copiedFiles} 文件 | agents ${info.v.agents} / skills ${info.v.skills}` +
+                (info.res.restored.length ? ' | 保留自定义: ' + info.res.restored.join(',') : '') +
+                ` | IDE: ${JSON.stringify(info.ide)}`;
+            log(msg, ok ? 'INFO' : 'WARN');
+            ok ? vscode.window.showInformationMessage(msg)
+               : vscode.window.showWarningMessage(msg + '；缺失: ' + info.v.missing.join(', '));
+        } catch (e) {
+            log('安装失败: ' + e.message, 'ERROR');
+            vscode.window.showErrorMessage('Zero 安装失败: ' + e.message);
+        }
+    }));
+
+    // 校验安装完整性
+    context.subscriptions.push(vscode.commands.registerCommand('zero.verify', () => {
+        const ws = workspaceRoot();
+        if (!ws) { return; }
+        const v = verifyInstall(zeroDirOf(ws));
+        const msg = v.ok
+            ? `✅ 安装完整：agents ${v.agents} / skills ${v.skills}`
+            : `⚠️ 缺失文件: ${v.missing.join(', ')}`;
+        v.ok ? vscode.window.showInformationMessage(msg) : vscode.window.showErrorMessage(msg);
+        log('校验: ' + msg, v.ok ? 'INFO' : 'WARN');
+    }));
+
+    // 卸载（含 IDE 接线清理；模态确认）
+    context.subscriptions.push(vscode.commands.registerCommand('zero.uninstall', async () => {
+        const ws = workspaceRoot();
+        if (!ws) { return; }
+        const pick = await vscode.window.showWarningMessage(
+            '将从当前工作区移除 .zero 与 zero-bootstrap.md（IDE 接线区块自动清理；自定义资产将丢失）',
+            { modal: true }, '确认卸载');
+        if (pick !== '确认卸载') { return; }
+        const ide = unwireIde(ws);
+        rmRf(zeroDirOf(ws));
+        const tb = path.join(ws, 'zero-bootstrap.md');
+        if (fs.existsSync(tb)) { fs.rmSync(tb); }
+        provider.refresh();
+        vscode.window.showInformationMessage('Zero 已卸载: ' + JSON.stringify(ide));
+        log('已卸载: ' + JSON.stringify(ide), 'WARN');
+    }));
+
+    // 任务运行
+    context.subscriptions.push(vscode.commands.registerCommand('zero.newRun', () => newRun()));
+    context.subscriptions.push(vscode.commands.registerCommand('zero.resumeRun', () => resumeRun()));
+
+    // 打开 .zero/runs 目录（资源管理器中定位）
+    context.subscriptions.push(vscode.commands.registerCommand('zero.openRunsFolder', async () => {
+        const ws = workspaceRoot();
+        const dir = ws ? path.join(ws, '.zero', 'runs') : null;
+        if (dir && fs.existsSync(dir)) {
+            await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(dir));
+        } else { vscode.window.showInformationMessage('尚无 .zero/runs 目录'); }
+    }));
+
+    // 打开某个 Run 目录（侧边栏点击）
+    context.subscriptions.push(vscode.commands.registerCommand('zero.openRunDir', async (dir) => {
+        if (dir && fs.existsSync(dir)) { await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(dir)); }
+    }));
+
+    // LLM 相关
+    context.subscriptions.push(vscode.commands.registerCommand('zero.testLlm', async () => {
+        await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Zero: 正在测试 LLM 连接…' },
+            async () => {
+                try { await testLlm(); }
+                catch (e) { vscode.window.showErrorMessage('LLM 测试失败: ' + e.message); }
+            });
+    }));
+    context.subscriptions.push(vscode.commands.registerCommand('zero.setApiKey', async () => {
+        const key = await vscode.window.showInputBox({
+            prompt: '输入 API Key（将存入加密存储，不落盘明文）', password: true
+        });
+        if (key) { await secrets.store(SECRET_KEY, key.trim()); vscode.window.showInformationMessage('API Key 已保存'); }
+    }));
+
+    // 设置面板
+    context.subscriptions.push(vscode.commands.registerCommand('zero.openSettingsPanel', () => openSettingsPanel()));
+}
+
+function deactivate() { /* 无需清理 */ }
+
+module.exports = { activate, deactivate };
