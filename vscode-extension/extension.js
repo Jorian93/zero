@@ -387,6 +387,28 @@ function unwireIde(ws) {
     return s;
 }
 
+/** 确保 .zero 已安装（含运行态目录 / gitignore / IDE 接线），返回安装摘要 */
+async function ensureZeroInstalled(ws) {
+    const src = await fetchSource();
+    const res = installLocal(ws, src.root, cfg('install.mode'));
+    const runsDir = path.join(ws, '.zero', 'runs');
+    ensureDir(runsDir);
+    ensureDir(path.join(ws, '.zero', 'logs'));
+    const giPath = path.join(ws, '.gitignore');
+    const entries = ['.zero/runs/', '.zero/logs/'];
+    if (fs.existsSync(giPath)) {
+        const lines = fs.readFileSync(giPath, 'utf-8').split(/\r?\n/).map((x) => x.trim());
+        const missing = entries.filter((e) => !lines.includes(e));
+        if (missing.length) { fs.appendFileSync(giPath, '\n# Zero 运行态\n' + missing.join('\n') + '\n', 'utf-8'); }
+    } else {
+        writeText(giPath, '# Zero 运行态（任务工件与日志）\n' + entries.join('\n') + '\n');
+    }
+    let ide = {};
+    if (cfg('ide.wiring')) { ide = wireIde(ws, '.zero'); }
+    const v = verifyInstall(res.zeroDir);
+    return { res, v, ide };
+}
+
 /** 校验安装完整性：关键文件 + agents/skills 计数 */
 function verifyInstall(zeroDir) {
     const need = ['agents/zero.md', 'skills/index.json', 'scripts/lib/zcommon.py', 'scripts/lib/zagents.py',
@@ -527,28 +549,39 @@ async function resumeRun() {
     await runnerLoop(ws, pick.run.dir, task + '\n\n（续跑上下文——最近记录）\n' + tail, true);
 }
 
-/** 运行器主循环：LLM 协调 → 解析指令 → 审批执行 → 回喂结果 → 直至 [DONE] 或超限 */
-async function runnerLoop(ws, runDir, task, resume) {
-    const zDir = zeroDirOf(ws);
+/** 对话核心循环：驱动 LLM → 解析指令 → 审批执行 → 回喂结果 → 直至 [DONE]/中止/超限。
+
+    ctl: { aborted, pending[] }（中止标记与待补充输入队列）；emit(role, text)：对话事件回调（可为 null）。
+*/
+async function conversationLoop(ws, runDir, messages, ctl, emit) {
+    const send = (role, text) => { if (emit) { emit(role, text); } };
     const maxIter = cfg('runner.maxIterations') ?? 12;
-    updateRunJson(runDir, { state: 'CLASSIFIED' });
-    const messages = [
-        { role: 'system', content: buildSystemPrompt(zDir) },
-        { role: 'user', content: (resume ? '继续之前的任务（附最近上下文）：\n' : '') + task }
-    ];
     let allowAll = false;
+    updateRunJson(runDir, { state: 'CLASSIFIED' });
     for (let iter = 1; iter <= maxIter; iter++) {
-        vscode.window.setStatusBarMessage(`Zero 运行中（第 ${iter}/${maxIter} 轮）…`, 3000);
+        if (ctl.aborted) {
+            updateRunJson(runDir, { state: 'ABORTED' });
+            appendTranscript(runDir, 'system', '已中止');
+            send('system', '任务已中止');
+            return;
+        }
+        // 合并用户补充输入（对话中断期间排队的消息）
+        while (ctl.pending && ctl.pending.length) {
+            const extra = ctl.pending.shift();
+            messages.push({ role: 'user', content: extra });
+            appendTranscript(runDir, 'user', extra);
+        }
         let text = '';
         try { text = await chatComplete(messages); }
         catch (e) {
             log('LLM 调用失败: ' + e.message, 'ERROR');
-            vscode.window.showErrorMessage('Zero 运行失败: ' + e.message);
+            send('error', 'LLM 调用失败: ' + e.message);
             updateRunJson(runDir, { state: 'ABORTED' });
             appendTranscript(runDir, 'error', String(e.message));
             return;
         }
         appendTranscript(runDir, 'assistant', text);
+        send('assistant', text);
         messages.push({ role: 'assistant', content: text });
         // —— 解析并执行指令 ——
         const results = [];
@@ -559,9 +592,10 @@ async function runnerLoop(ws, runDir, task, resume) {
                 const cmd = line.slice(5).trim();
                 const verdict = allowAll ? 'allow' : await approveCommand(cmd);
                 if (verdict === 'abort') {
+                    ctl.aborted = true;
                     updateRunJson(runDir, { state: 'ABORTED' });
                     appendTranscript(runDir, 'system', '用户中止');
-                    vscode.window.showWarningMessage('任务已中止');
+                    send('system', '任务已中止');
                     return;
                 }
                 if (verdict === 'skip') { results.push(`[跳过] ${cmd}`); continue; }
@@ -571,16 +605,19 @@ async function runnerLoop(ws, runDir, task, resume) {
                 results.push(`$ ${cmd}\n(exit=${r.code})\n${r.out.slice(0, 4000)}`);
             } else if (line.startsWith('[WRITE]')) {
                 const rel = line.slice(7).trim().replace(/^["']|["']$/g, '');
-                // 路径安全：仅允许工作区内相对路径
                 if (path.isAbsolute(rel) || rel.includes('..')) {
                     results.push(`[拒绝写入] ${rel}（绝对路径/越界）`);
                     continue;
                 }
                 const verdict = allowAll ? 'allow' : await approveCommand(`写入文件 ${rel}`);
-                if (verdict === 'abort') { updateRunJson(runDir, { state: 'ABORTED' }); return; }
+                if (verdict === 'abort') {
+                    ctl.aborted = true;
+                    updateRunJson(runDir, { state: 'ABORTED' });
+                    send('system', '任务已中止');
+                    return;
+                }
                 if (verdict === 'skip') { results.push(`[跳过写入] ${rel}`); continue; }
                 if (verdict === '本会话总是允许') { allowAll = true; }
-                // 提取该行之后的第一个 ``` 围栏内容作为文件内容
                 const idx = text.indexOf(line) + line.length;
                 const fence = /```[a-zA-Z0-9]*\r?\n([\s\S]*?)```/.exec(text.slice(idx));
                 if (!fence) { results.push(`[写入失败] ${rel}（未找到代码围栏）`); continue; }
@@ -596,13 +633,27 @@ async function runnerLoop(ws, runDir, task, resume) {
         updateRunJson(runDir, { state: done ? 'ARCHIVED' : (didAction ? 'EXECUTING' : 'CLASSIFIED') });
         if (done) {
             appendTranscript(runDir, 'system', '任务完成');
-            vscode.window.showInformationMessage(`Zero 任务完成，报告见 ${path.join(runDir, 'final-report.md')}`);
+            send('system', '✅ 任务完成，报告已写入 final-report.md');
             return;
         }
         messages.push({ role: 'user', content: '命令执行结果：\n' + (results.join('\n\n') || '（本轮无指令，请继续或输出 [DONE]）') + `\n\n已执行轮次 ${iter}/${maxIter}。` });
     }
     updateRunJson(runDir, { state: 'ABORTED' });
-    vscode.window.showWarningMessage(`超过最大轮次（${maxIter}），任务标记为 ABORTED（可从侧边栏恢复）`);
+    send('system', `超过最大轮次（${maxIter}），任务标记为 ABORTED（可在对话中输入「继续」恢复）。`);
+}
+
+/** 通知路径的运行包装（命令面板入口：完成/中止以系统通知呈现） */
+async function runnerLoop(ws, runDir, task, resume) {
+    const ctl = { aborted: false, pending: [] };
+    const messages = [
+        { role: 'system', content: buildSystemPrompt(zeroDirOf(ws)) },
+        { role: 'user', content: (resume ? '继续之前的任务（附最近上下文）：\n' : '') + task }
+    ];
+    updateRunJson(runDir, { state: 'RECEIVED' });
+    await conversationLoop(ws, runDir, messages, ctl, null);
+    const st = (readJson(path.join(runDir, 'run.json')) || {}).state;
+    if (st === 'ARCHIVED') { vscode.window.showInformationMessage(`Zero 任务完成：${path.basename(runDir)}`); }
+    else { vscode.window.showWarningMessage(`Zero 任务未完成（${st}）：${path.basename(runDir)}`); }
 }
 
 /** 侧边栏树节点 */
@@ -662,6 +713,156 @@ class ZeroTreeProvider {
             nodes.push(item);
         }
         return nodes;
+    }
+}
+
+/** 侧边栏对话视图：用户与 Zero 直接对话（WebviewView；LLM 驱动多 Agent 循环） */
+class ZeroChatViewProvider {
+    constructor(treeRefresh) {
+        this._view = null;
+        this._treeRefresh = treeRefresh;
+        this._busy = false;
+        this._ctl = { aborted: false, pending: [] };
+        this._messages = [];
+        this._ws = null;
+        this._runDir = null;
+    }
+
+    /** WebviewView 生命周期：渲染聊天界面 */
+    resolveWebviewView(view) {
+        this._view = view;
+        view.webview.options = { enableScripts: true };
+        const nonce = Math.random().toString(36).slice(2);
+        view.webview.html = this._html(nonce);
+        view.webview.onDidReceiveMessage((m) => this._onMessage(m));
+    }
+
+    /** 对外消息通道（供事件转发） */
+    post(msg) { if (this._view) { this._view.webview.postMessage(msg); } }
+
+    /** 追加一条消息气泡 */
+    append(role, text) { this.post({ type: 'append', role, text }); }
+
+    /** 处理来自 Webview 的消息：send / abort / new */
+    async _onMessage(m) {
+        if (m.type === 'abort') {
+            this._ctl.aborted = true;
+            this.append('system', '已请求中止（当前轮结束后生效）');
+            return;
+        }
+        if (m.type === 'new') {
+            if (this._busy) { this.append('system', 'Zero 正在运行：请先点击 ⏹ 中止，再开新任务'); return; }
+            this._messages = [];
+            this._runDir = null;
+            this._ws = null;
+            this._ctl = { aborted: false, pending: [] };
+            this.post({ type: 'clear' });
+            this.append('system', '🆕 新任务会话已就绪，请输入任务描述。');
+            return;
+        }
+        if (m.type === 'send') {
+            const text = String(m.text || '').trim();
+            if (!text) { return; }
+            this.append('user', text);
+            if (this._busy) {
+                // 运行中收到的输入排入队列，当前轮次结束后由循环自动合并
+                this._ctl.pending.push(text);
+                this.append('system', '📌 已加入队列：当前轮次结束后自动处理');
+                return;
+            }
+            const ws = workspaceRoot();
+            if (!ws) { this.append('system', '⚠️ 请先打开一个工作区文件夹'); return; }
+            this._busy = true;
+            this._ctl = { aborted: false, pending: [] };
+            this.post({ type: 'busy', busy: true });
+            try {
+                // 未安装则自动安装（含 IDE 接线）
+                if (!fs.existsSync(path.join(ws, '.zero', 'agents'))) {
+                    this.append('system', '检测到未安装 Zero，正在自动安装……');
+                    await vscode.window.withProgress(
+                        { location: vscode.ProgressLocation.Notification, title: 'Zero: 正在安装 .zero 运行时…', cancellable: false },
+                        () => ensureZeroInstalled(ws));
+                    this.append('system', '✅ 安装完成');
+                }
+                // Run 生命周期：不存在或已终态 → 新建；否则在同一 Run 内续聊
+                const st = this._runDir ? (((readJson(path.join(this._runDir, 'run.json')) || {}).state) || '') : '';
+                if (!this._runDir || ['ARCHIVED', 'DONE', 'ABORTED'].includes(st)) {
+                    this._runDir = path.join(zeroDirOf(ws), 'runs', makeRunId(null));
+                    ensureDir(this._runDir);
+                    updateRunJson(this._runDir, { runId: path.basename(this._runDir), task: text, state: 'RECEIVED', createdAt: new Date().toISOString() });
+                    this._messages = [
+                        { role: 'system', content: buildSystemPrompt(zeroDirOf(ws)) },
+                        { role: 'user', content: text }
+                    ];
+                    appendTranscript(this._runDir, 'user', text);
+                    this._ws = ws;
+                } else {
+                    appendTranscript(this._runDir, 'user', text);
+                    this._messages.push({ role: 'user', content: text });
+                }
+                await conversationLoop(ws, this._runDir, this._messages, this._ctl, (role, t) => this.append(role, t));
+                // 终态后重置，下一条消息开启新 Run
+                const st2 = (((readJson(path.join(this._runDir, 'run.json')) || {}).state) || '');
+                if (['ARCHIVED', 'DONE', 'ABORTED'].includes(st2)) {
+                    this.append('system', `Run 已结束（${st2}）。继续输入将开始新的 Run。`);
+                    this._runDir = null;
+                    this._messages = [];
+                }
+            } catch (e) {
+                const msg = String((e && e.message) || e);
+                this.append('error', msg);
+                log('对话处理失败: ' + msg, 'ERROR');
+            } finally {
+                this._busy = false;
+                this.post({ type: 'busy', busy: false });
+                if (this._treeRefresh) { this._treeRefresh(); }
+            }
+            return;
+        }
+    }
+
+    /** 聊天界面 HTML（CSP：仅本 nonce 脚本） */
+    _html(nonce) {
+        const n = nonce;  // CSP 与 <script nonce> 必须使用同一随机串
+        const h = [];
+        h.push('<!DOCTYPE html><html><head><meta charset="utf-8">');
+        h.push('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src ' + this._view.webview.cspSource + ' \'unsafe-inline\'; script-src \'nonce-' + n + '\';">');
+        h.push('<style>');
+        h.push('body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);margin:0;display:flex;flex-direction:column;height:100vh;font-size:13px}');
+        h.push('#msgs{flex:1;overflow-y:auto;padding:8px 10px}');
+        h.push('.msg{margin:6px 0;padding:8px 10px;border-radius:8px;line-height:1.5;white-space:pre-wrap;word-break:break-word}');
+        h.push('.user{background:var(--vscode-button-background);color:var(--vscode-button-foreground);margin-left:32px}');
+        h.push('.assistant{background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border)}');
+        h.push('.tool{font-family:Consolas,monospace;font-size:12px;opacity:.85;white-space:pre-wrap}');
+        h.push('.system{opacity:.75;font-style:italic}.error{color:var(--vscode-errorForeground)}');
+        h.push('#status{padding:2px 10px;font-size:12px;opacity:.7;min-height:18px}');
+        h.push('#bar{display:flex;gap:6px;padding:8px;border-top:1px solid var(--vscode-panel-border)}');
+        h.push('textarea{flex:1;resize:none;height:64px;background:var(--vscode-input-background);color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border);font-family:inherit;font-size:13px;padding:6px}');
+        h.push('button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:none;padding:6px 10px;cursor:pointer}');
+        h.push('button.sec{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}');
+        h.push('</style></head><body>');
+        h.push('<div id="msgs"></div><div id="status"></div>');
+        h.push('<div id="bar"><textarea id="input" placeholder="输入任务或补充说明（Enter 发送，Shift+Enter 换行）"></textarea>');
+        h.push('<div><button id="send">发送</button><br><button id="abort" class="sec" style="margin-top:6px">⏹ 中止</button>');
+        h.push('<button id="new" class="sec" style="margin-top:6px">🆕 新任务</button></div></div>');
+        h.push('<script nonce="' + n + '">');
+        h.push('const vsapi = acquireVsCodeApi();');
+        h.push('const msgs = document.getElementById("msgs");');
+        h.push('function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}');
+        h.push('function append(role, text) { const div = document.createElement("div"); div.className = "msg " + role; div.textContent = esc(text); msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight; }');
+        h.push('window.addEventListener("message", (e) => { const m = e.data;');
+        h.push(' if (m.type === "append") { append(m.role, m.text); }');
+        h.push(' else if (m.type === "busy") { document.getElementById("status").textContent = m.busy ? "Zero 运行中…" : ""; }');
+        h.push(' else if (m.type === "clear") { msgs.innerHTML = ""; } });');
+        h.push('function send() { const t = document.getElementById("input").value.trim(); if (!t) return;');
+        h.push(' document.getElementById("input").value = ""; vsapi.postMessage({ type: "send", text: t }); }');
+        h.push('document.getElementById("send").onclick = send;');
+        h.push('document.getElementById("abort").onclick = () => vsapi.postMessage({ type: "abort" });');
+        h.push('document.getElementById("new").onclick = () => vsapi.postMessage({ type: "new" });');
+        h.push('document.getElementById("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });');
+        h.push('append("system", "已连接 Zero 多 Agent 系统。直接输入任务开始（如：分析本项目目录结构并输出概览报告）。");');
+        h.push('</script></body></html>');
+        return h.join('\n');
     }
 }
 
@@ -752,6 +953,13 @@ function activate(context) {
     const provider = new ZeroTreeProvider();
     context.subscriptions.push(vscode.window.registerTreeDataProvider('zeroStatus', provider));
 
+    // 对话视图（Zero 交互入口）
+    const chatProvider = new ZeroChatViewProvider(() => provider.refresh());
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider('zeroChat', chatProvider));
+    context.subscriptions.push(vscode.commands.registerCommand('zero.openChat', () => {
+        vscode.commands.executeCommand('zeroChat.focus');
+    }));
+
     // 刷新侧边栏
     context.subscriptions.push(vscode.commands.registerCommand('zero.refresh', () => provider.refresh()));
 
@@ -762,27 +970,7 @@ function activate(context) {
         try {
             const info = await vscode.window.withProgress(
                 { location: vscode.ProgressLocation.Notification, title: 'Zero: 正在安装/更新 .zero 运行时…', cancellable: false },
-                async () => {
-                    const src = await fetchSource();
-                    const res = installLocal(ws, src.root, cfg('install.mode'));
-                    // 运行态目录 + gitignore 条目
-                    const runsDir = path.join(ws, '.zero', 'runs');
-                    ensureDir(runsDir);
-                    ensureDir(path.join(ws, '.zero', 'logs'));
-                    const giPath = path.join(ws, '.gitignore');
-                    const entries = ['.zero/runs/', '.zero/logs/'];
-                    if (fs.existsSync(giPath)) {
-                        const lines = fs.readFileSync(giPath, 'utf-8').split(/\r?\n/).map((x) => x.trim());
-                        const missing = entries.filter((e) => !lines.includes(e));
-                        if (missing.length) { fs.appendFileSync(giPath, '\n# Zero 运行态\n' + missing.join('\n') + '\n', 'utf-8'); }
-                    } else {
-                        writeText(giPath, '# Zero 运行态（任务工件与日志）\n' + entries.join('\n') + '\n');
-                    }
-                    // IDE 自动识别接线（zroot = .zero）
-                    const ide = cfg('ide.wiring') ? wireIde(ws, '.zero') : {};
-                    const v = verifyInstall(res.zeroDir);
-                    return { res, v, ide };
-                });
+                () => ensureZeroInstalled(ws));
             const ok = info.v.ok;
             provider.refresh();
             const msg = `Zero 安装${ok ? '成功' : '完成（自检异常）'}：${info.res.copiedFiles} 文件 | agents ${info.v.agents} / skills ${info.v.skills}` +
