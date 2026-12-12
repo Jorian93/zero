@@ -6,8 +6,12 @@ Zero 多 Agent 系统的图形交互入口：**一键安装 `.zero` 运行时、
 
 | 功能 | 说明 |
 |---|---|
-| 一键安装/更新 | 把 Zero 框架（agents/skills/scripts/hooks/plugins/knowledge/spec）安装到当前工作区 `.zero/`；网络三级兜底（git → zip → 本地源） |
-| LLM API 设置 | DeepSeek / Moonshot / 通义千问 / 智谱 / Ollama / OpenAI / 自定义兼容端点；API Key 存 SecretStorage 加密区 |
+| 对话视图 | 侧边栏聊天入口：LLM 驱动多 Agent 循环，多轮对话、运行中排队输入、⏹ 中止 |
+| **会话列表与恢复** | 顶部 📂 下拉列出全部历史对话（标题+状态）；**选择任意会话即恢复其上下文继续执行**；输入「继续」恢复最近未完成会话；对话逐条落盘 `messages.json`，重启不丢失 |
+| **核心步骤展示** | 助手思考过程与命令结果默认**折叠为一行摘要卡片**（▸ 点击展开全文），只看核心步骤不刷屏 |
+| **命令授权卡片** | 命令执行授权以**内联卡片**呈现在对话区（✅ 允许 / 🕘 总是允许 / ⏭️ 跳过 / 🛑 中止），不再依赖易错过的弹窗；无对话视图时回落模态 |
+| 一键安装/更新 | 把 Zero 框架（agents/skills/scripts/hooks/plugins/knowledge/spec）安装到当前工作区 `.zero/`；默认使用**扩展内置离线快照**，可切换 GitHub（git → zip → 本地源三级兜底） |
+| LLM API 设置 | 16 家供应商预设（DeepSeek★默认 / Moonshot / 通义千问 / 智谱 / 硅基流动 / 豆包 / 腾讯混元 / 百度千帆 / 零一万物 / MiniMax / Gemini / OpenAI / xAI / OpenRouter / Ollama 免 Key / 自定义）；API Key 存 SecretStorage 加密区 |
 | 任务运行面板 | 侧边栏新建任务、恢复未完成 Run、查看运行记录 |
 | IDE 自动识别 | 自动写入 copilot-instructions.md / 聊天模式 / .clinerules（带标记管理区块，幂等） |
 | 用户可修改配置 | 安装源/分支/代理/模式、运行轮次、命令白名单、质量阈值等（设置面板或 VS Code 设置页） |

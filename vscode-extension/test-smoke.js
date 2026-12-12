@@ -162,9 +162,12 @@ Module._load = function (request) {
             'llm.temperature': 0.2, 'llm.maxTokens': 16 }[k]),
         update: async () => {}
     });
-    // 重载聊天视图 → 欢迎语应提示未完成 Run
+    // 重载聊天视图 → 欢迎语应提示未完成会话；页面应含会话下拉与折叠样式
     chatProvider.resolveWebviewView(view, {}, {});
-    assert(/未完成 Run/.test(view.webview.html), '重载后欢迎语未提示未完成 Run');
+    assert(/未完成会话/.test(view.webview.html), '重载后欢迎语未提示未完成会话');
+    assert(/id="sessions"/.test(view.webview.html), '聊天页缺少会话下拉列表');
+    assert(/collapse-head/.test(view.webview.html), '聊天页缺少折叠样式（思考过程未折叠）');
+    assert(/approvalDecision/.test(view.webview.html), '聊天页缺少审批卡片处理逻辑');
     // 发送「继续」→ 挂接到未完成 Run 并恢复 messages.json
     posted.length = 0;
     await chatHandler({ type: 'send', text: '继续' });
@@ -172,7 +175,7 @@ Module._load = function (request) {
     assert(chatProvider._messages.length === savedMsgs.length + 1, '恢复的消息数量异常: ' + chatProvider._messages.length);
     assert(chatProvider._messages[0].content === 'SYS', 'system 提示未恢复');
     assert(chatProvider._messages[chatProvider._messages.length - 1].content === '继续', '续跑指令未入列');
-    assert(posted.some((m) => m.type === 'append' && /已恢复 Run/.test(m.text)), '未提示恢复成功');
+    assert(posted.some((m) => m.type === 'append' && /已恢复会话/.test(m.text)), '未提示恢复成功');
     // 挂接后 LLM 快速失败属预期 → run.json 应为 ABORTED（可再次「继续」）
     const stAfter = (JSON.parse(fs.readFileSync(path.join(testRunDir, 'run.json'), 'utf-8')) || {}).state;
     assert(stAfter === 'ABORTED', '挂接续跑后状态异常: ' + stAfter);
@@ -181,6 +184,18 @@ Module._load = function (request) {
     await chatHandler({ type: 'send', text: '新任务：做个页面' });
     const runsNow = fs.readdirSync(path.join(wsDir, '.zero', 'runs')).filter((d) => !d.startsWith('.'));
     assert(runsNow.length === 2, '新任务应新建 Run，实际: ' + runsNow.join(','));
+    // switchSession：切换到历史会话 → 上下文恢复 + 状态回到 EXECUTING（可继续执行）
+    const firstRun = runsNow[0];
+    await chatHandler({ type: 'switchSession', id: firstRun });
+    assert(chatProvider._runDir.endsWith(firstRun), 'switchSession 未切换目录');
+    assert(Array.isArray(chatProvider._messages) && chatProvider._messages.length >= 1, 'switchSession 未恢复消息');
+    const stSw = (JSON.parse(fs.readFileSync(path.join(wsDir, '.zero', 'runs', firstRun, 'run.json'), 'utf-8')) || {}).state;
+    assert(stSw === 'EXECUTING', 'switchSession 后状态应为 EXECUTING: ' + stSw);
+    // 审批桥接：chatApproverFn 存在时 approveCommand 走对话区内联卡片；否则模态兜底
+    ext._internals.setChatApprover(async () => 'skip');
+    assert(await ext._internals.approveCommand('git push') === 'skip', '审批未走对话区桥接');
+    ext._internals.setChatApprover(null);
+    assert(await ext._internals.approveCommand('git push') === 'abort', '无审批器时未回落模态');
     // 清理测试工作区
     vscodeStub.workspace.workspaceFolders = undefined;
     fs.rmSync(wsDir, { recursive: true, force: true });

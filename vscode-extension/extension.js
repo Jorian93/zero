@@ -130,6 +130,8 @@ const SECRET_KEY = 'zero.llm.apiKey';
 let outChannel = null;
 let secrets = null;
 let extContext = null;
+let chatApproverFn = null;          // 对话视图内联审批器（设置后命令审批卡片呈现在 Zero 对话区）
+const pendingApprovals = new Map(); // 待决审批：id → resolve(decision)
 
 /** 探测本机常见代理端口（Clash 7890/7897，V2Ray 10809，SS 1080，Privoxy 8118） */
 const PROXY_PORTS = [7890, 7897, 10809, 1080, 8118];
@@ -665,11 +667,12 @@ function inWhitelist(cmd) {
     return list.some((p) => cmd.startsWith(p));
 }
 
-/** 命令执行审批：返回 'allow' | 'skip' | 'abort'（autoApprove 且在白名单时直接 allow） */
+/** 命令执行审批：优先对话区内联卡片（聊天运行时），否则模态弹窗兜底。返回 allow|skip|abort */
 async function approveCommand(cmd) {
     const auto = cfg('runner.autoApprove');
     const safe = inWhitelist(cmd);
     if (auto && safe) { return 'allow'; }
+    if (chatApproverFn) { return await chatApproverFn(cmd, safe); }
     const pick = await vscode.window.showWarningMessage(
         `Zero 请求执行命令：\n${cmd}` + (safe ? '' : '\n⚠️ 该命令不在白名单内'),
         { modal: false }, '允许', '本会话总是允许', '跳过', '中止任务');
@@ -877,6 +880,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
             send('system', '✅ 任务完成，报告已写入 final-report.md');
             return;
         }
+        if (results.length) { send('tool', results.join('\n\n')); }   // 执行结果以折叠卡片呈现
         messages.push({ role: 'user', content: '命令执行结果：\n' + (results.join('\n\n') || '（本轮无指令，请继续或输出 [DONE]）') + `\n\n已执行轮次 ${iter}/${maxIter}。` });
     }
     updateRunJson(runDir, { state: 'ABORTED' });
@@ -969,37 +973,92 @@ class ZeroChatViewProvider {
         this._runDir = null;
     }
 
-    /** WebviewView 生命周期：渲染聊天界面 */
+    /** WebviewView 生命周期：渲染聊天界面（含未完成会话检测与会话列表） */
     resolveWebviewView(view) {
         this._view = view;
         view.webview.options = { enableScripts: true };
         const nonce = Math.random().toString(36).slice(2);
-        // 渲染时检测未完成 Run，写入欢迎提示（用户输入「继续」即可恢复）
+        // 渲染时检测未完成会话，写入欢迎提示（输入「继续」即可恢复）
         let welcome = '已连接 Zero 多 Agent 系统。直接输入任务开始（如：分析本项目目录结构并输出概览报告）。';
+        let sessions = [];
         try {
             const ws = workspaceRoot();
             if (ws) {
-                const uf = findUnfinishedRuns(ws);
+                sessions = this._sessions(ws);
+                const uf = sessions.filter((s) => s.unfinished);
                 if (uf.length) {
-                    welcome += `\n📌 检测到 ${uf.length} 个未完成 Run（最近：${path.basename(uf[0].dir)}，${uf[0].state}）。输入「继续」恢复最近一个；直接发送新任务将开启新 Run。`;
+                    welcome += `\n📌 检测到 ${uf.length} 个未完成会话（最近：${uf[0].title}，${uf[0].state}）。输入「继续」恢复最近一个；输入「/会话」查看全部。`;
                 }
             }
         } catch (e) { /* 检测失败不影响渲染 */ }
-        view.webview.html = this._html(nonce, welcome);
+        view.webview.html = this._html(nonce, welcome, sessions);
         view.webview.onDidReceiveMessage((m) => this._onMessage(m));
     }
 
     /** 对外消息通道（供事件转发） */
     post(msg) { if (this._view) { this._view.webview.postMessage(msg); } }
 
-    /** 追加一条消息气泡 */
+    /** 追加一条消息气泡（assistant/tool 长文本由 Webview 折叠为摘要卡片） */
     append(role, text) { this.post({ type: 'append', role, text }); }
 
-    /** 处理来自 Webview 的消息：send / abort / new */
+    /** 会话列表（全部对话；标题取 run.title/task；unfinished = 可继续执行） */
+    _sessions(ws) {
+        return listRuns(ws).map((r) => {
+            const meta = readJson(path.join(r.dir, 'run.json')) || {};
+            const title = String(meta.title || meta.task || r.id).slice(0, 60);
+            return { id: r.id, dir: r.dir, state: r.state, mtime: r.mtime, title, unfinished: !TERMINAL_STATES.includes(r.state) };
+        });
+    }
+
+    /** 向 Webview 推送会话列表（下拉数据源） */
+    _pushSessions(ws) {
+        if (!this._view || !ws) { return; }
+        this.post({ type: 'sessions', list: this._sessions(ws).map((s) => ({ id: s.id, title: s.title, state: s.state, unfinished: s.unfinished })) });
+    }
+
+    /** 对话区内联审批卡片：呈现在消息流中，等待用户点击决定 */
+    async _chatApprove(cmd, safe) {
+        const id = 'ap-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+        this.post({ type: 'approval', id, cmd, safe });
+        const decision = await new Promise((resolve) => { pendingApprovals.set(id, resolve); });
+        this.append('system', decision === 'allow' ? `✅ 已批准执行: ${cmd}` : decision === 'skip' ? `⏭️ 已跳过: ${cmd}` : '🛑 已请求中止任务');
+        return decision;
+    }
+
+    /** 处理来自 Webview 的消息：send / abort / new / switchSession / approvalDecision 等 */
     async _onMessage(m) {
         if (m.type === 'abort') {
             this._ctl.aborted = true;
-            this.append('system', '已请求中止（当前轮结束后生效）');
+            for (const [, res] of pendingApprovals) { try { res('skip'); } catch (e) { /* 忽略 */ } }
+            pendingApprovals.clear();
+            this.append('system', '已请求中止（当前动作结束后生效）');
+            return;
+        }
+        if (m.type === 'approvalDecision') {
+            // 对话区内联审批卡片的决定回传
+            const res = pendingApprovals.get(m.id);
+            if (res) {
+                pendingApprovals.delete(m.id);
+                const d = m.decision || 'skip';
+                res(d === 'always' ? 'allow' : d);
+                this.append('system', d === 'allow' || d === 'always' ? '✅ 已批准执行' : d === 'skip' ? '⏭️ 已跳过该命令' : '🛑 已请求中止任务');
+            }
+            return;
+        }
+        if (m.type === 'switchSession') {
+            if (this._busy) { this.append('system', 'Zero 正在运行：请先 ⏹ 中止后再切换会话'); return; }
+            const ws = workspaceRoot();
+            if (!ws) { return; }
+            const dir = path.join(zeroDirOf(ws), 'runs', String(m.id || ''));
+            if (!fs.existsSync(dir)) { this.append('system', '会话不存在: ' + m.id); return; }
+            this._runDir = dir;
+            this._messages = restoreMessages(zeroDirOf(ws), dir);
+            updateRunJson(dir, { state: 'EXECUTING' });   // 进入该会话：可继续对话或下达新指令
+            this.post({ type: 'clear' });
+            this.append('system', `↩️ 已进入会话 ${m.id}（上下文已加载）。直接继续对话，或下达新指令。`);
+            this._messages.slice(-3).forEach((mm) => { if (mm.role !== 'system') { this.append('history', (mm.role === 'user' ? '用户: ' : 'Zero: ') + String(mm.content).slice(0, 500)); } });
+            this._pushSessions(ws);
+            this._treeRefresh && this._treeRefresh();
             return;
         }
         if (m.type === 'new') {
@@ -1035,18 +1094,20 @@ class ZeroChatViewProvider {
                 else if (pick === '⚙️ 打开设置面板') { openSettingsPanel(); }
                 return;
             }
-            // —— 会话挂接：未挂接 Run 且存在未完成 Run 时，「继续」恢复；否则开新 Run ——
+            // —— 会话挂接：未挂接且存在未完成会话时，「继续」恢复最近一个；否则开新会话 ——
             let attachResume = false;
             if (!this._runDir) {
-                const unfinished = findUnfinishedRuns(ws);
+                const sessions = this._sessions(ws);
+                const unfinished = sessions.filter((s) => s.unfinished);
                 if (unfinished.length && /^(继续|continue|\/continue)$/i.test(text)) {
-                    this._runDir = unfinished[0].dir;
+                    this._runDir = path.join(zeroDirOf(ws), 'runs', unfinished[0].id);
                     attachResume = true;
                     this._messages = restoreMessages(zeroDirOf(ws), this._runDir);
-                    this.append('system', `↩️ 已恢复 Run ${path.basename(this._runDir)}（${unfinished[0].state}），上下文已加载`);
+                    updateRunJson(this._runDir, { state: 'EXECUTING' });
+                    this.append('system', `↩️ 已恢复会话「${unfinished[0].title}」（上下文已加载），请继续。`);
                 } else {
                     if (unfinished.length) {
-                        this.append('system', `📌 检测到 ${unfinished.length} 个未完成 Run（最近：${path.basename(unfinished[0].dir)}，${unfinished[0].state}）。输入「继续」恢复最近一个；直接发送新任务将开启新 Run。`);
+                        this.append('system', `📌 检测到 ${unfinished.length} 个未完成会话（最近：${unfinished[0].title}）。输入「继续」恢复最近一个；直接发送新任务将开启新会话。`);
                     }
                     this._runDir = path.join(zeroDirOf(ws), 'runs', makeRunId(null));
                 }
@@ -1070,7 +1131,7 @@ class ZeroChatViewProvider {
                 if (newRun) {
                     this._runDir = path.join(zeroDirOf(ws), 'runs', makeRunId(null));
                     ensureDir(this._runDir);
-                    updateRunJson(this._runDir, { runId: path.basename(this._runDir), task: text, state: 'RECEIVED', createdAt: new Date().toISOString() });
+                    updateRunJson(this._runDir, { runId: path.basename(this._runDir), task: text, title: text.slice(0, 60), state: 'RECEIVED', createdAt: new Date().toISOString() });
                 } else if (st === 'ABORTED') {
                     updateRunJson(this._runDir, { state: 'EXECUTING' });
                     this.append('system', '↩️ 在原 Run 中继续（上下文已保留）');
@@ -1080,8 +1141,18 @@ class ZeroChatViewProvider {
                 }
                 appendTranscript(this._runDir, 'user', text);
                 this._messages.push({ role: 'user', content: text });
+                persistMessages(this._runDir, this._messages);   // 用户消息即时落盘
                 this._ws = ws;
-                await conversationLoop(ws, this._runDir, this._messages, this._ctl, (role, t) => this.append(role, t));
+                // 命令审批呈现到本对话区（approveCommand 优先调用 chatApproverFn）
+                chatApproverFn = async (cmd, safe) => await this._chatApprove(cmd, safe);
+                try {
+                    await conversationLoop(ws, this._runDir, this._messages, this._ctl, (role, t) => this.append(role, t));
+                } finally {
+                    // 循环结束：撤销审批器并释放挂起审批（按跳过处理，避免流程卡死）
+                    chatApproverFn = null;
+                    for (const [, res] of pendingApprovals) { try { res('skip'); } catch (e) { /* 忽略 */ } }
+                    pendingApprovals.clear();
+                }
                 // 终态处理：完成 → 下条消息开新 Run（对话上下文保留）；中止 → 可输入「继续」原 Run 续跑
                 const st2 = (((readJson(path.join(this._runDir, 'run.json')) || {}).state) || '');
                 if (st2 === 'ARCHIVED' || st2 === 'DONE') {
@@ -1097,6 +1168,7 @@ class ZeroChatViewProvider {
             } finally {
                 this._busy = false;
                 this.post({ type: 'busy', busy: false });
+                this._pushSessions(ws);   // 会话状态可能变化 → 刷新下拉列表
                 if (this._treeRefresh) { this._treeRefresh(); }
             }
             return;
@@ -1104,40 +1176,85 @@ class ZeroChatViewProvider {
     }
 
     /** 聊天界面 HTML（CSP：仅本 nonce 脚本；welcome 为首条系统提示） */
-    _html(nonce, welcome) {
+    _html(nonce, welcome, sessions) {
         const n = nonce;  // CSP 与 <script nonce> 必须使用同一随机串
         const w = String(welcome || '已连接 Zero 多 Agent 系统。直接输入任务开始。');
+        const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        // 会话下拉初始选项（后续由 'sessions' 消息动态刷新）
+        const sopts = (sessions || []).map((s) =>
+            `<option value="${escHtml(s.id)}">${s.unfinished ? '▶' : '•'} ${escHtml(s.title)}（${escHtml(s.state)}）</option>`).join('');
         const h = [];
         h.push('<!DOCTYPE html><html><head><meta charset="utf-8">');
         h.push('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src ' + this._view.webview.cspSource + ' \'unsafe-inline\'; script-src \'nonce-' + n + '\';">');
         h.push('<style>');
         h.push('body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);margin:0;display:flex;flex-direction:column;height:100vh;font-size:13px}');
         h.push('#msgs{flex:1;overflow-y:auto;padding:8px 10px}');
-        h.push('#top{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;border-bottom:1px solid var(--vscode-panel-border);font-weight:600}');
+        h.push('#top{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 10px;border-bottom:1px solid var(--vscode-panel-border);font-weight:600}');
         h.push('#top button{padding:2px 8px;margin:0}');
+        h.push('#top select{max-width:42%;background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border);padding:1px 4px;font-weight:normal}');
         h.push('.msg{margin:6px 0;padding:8px 10px;border-radius:8px;line-height:1.5;white-space:pre-wrap;word-break:break-word}');
         h.push('.user{background:var(--vscode-button-background);color:var(--vscode-button-foreground);margin-left:32px}');
         h.push('.assistant{background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border)}');
         h.push('.tool{font-family:Consolas,monospace;font-size:12px;opacity:.85;white-space:pre-wrap}');
         h.push('.system{opacity:.75;font-style:italic}.error{color:var(--vscode-errorForeground)}');
+        h.push('.history{opacity:.7;border-left:2px solid var(--vscode-panel-border);padding-left:8px}');
+        h.push('.collapse-head{cursor:pointer;opacity:.8;font-size:12px;padding:2px 0}');
+        h.push('.collapse-body{display:none;white-space:pre-wrap;margin-top:4px}.collapse-body.open{display:block}');
+        h.push('.approval{border:1px solid var(--vscode-inputValidation-warningBorder,#b58900);background:var(--vscode-editor-background)}');
+        h.push('.approval-cmd{font-family:Consolas,monospace;background:rgba(128,128,128,.12);padding:6px;margin:6px 0;white-space:pre-wrap}');
+        h.push('.approval-bar{display:flex;gap:6px}.approval-bar button{padding:3px 8px}');
         h.push('#status{padding:2px 10px;font-size:12px;opacity:.7;min-height:18px}');
         h.push('#bar{display:flex;gap:6px;padding:8px;border-top:1px solid var(--vscode-panel-border)}');
         h.push('textarea{flex:1;resize:none;height:64px;background:var(--vscode-input-background);color:var(--vscode-input-foreground);border:1px solid var(--vscode-input-border);font-family:inherit;font-size:13px;padding:6px}');
         h.push('button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:none;padding:6px 10px;cursor:pointer}');
         h.push('button.sec{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}');
         h.push('</style></head><body>');
-        h.push('<div id="top"><span>Zero 对话</span><span><button id="key" class="sec" title="设置 API Key">🔑 设置 Key</button> <button id="cfg" class="sec" title="打开设置面板">⚙️ 设置</button></span></div>');
+        h.push('<div id="top"><span>Zero 对话</span>');
+        h.push('<select id="sessions" title="历史会话列表：选择任意会话即可恢复上下文继续执行"><option value="">📂 会话列表…</option>' + sopts + '</select>');
+        h.push('<span><button id="key" class="sec" title="设置 API Key">🔑 设置 Key</button> <button id="cfg" class="sec" title="打开设置面板">⚙️ 设置</button></span></div>');
         h.push('<div id="msgs"></div><div id="status"></div>');
-        h.push('<div id="bar"><textarea id="input" placeholder="输入任务或补充说明（Enter 发送，Shift+Enter 换行）"></textarea>');
+        h.push('<div id="bar"><textarea id="input" placeholder="输入任务或补充说明（Enter 发送，Shift+Enter 换行；「继续」恢复最近会话）"></textarea>');
         h.push('<div><button id="send">发送</button><br><button id="abort" class="sec" style="margin-top:6px">⏹ 中止</button>');
-        h.push('<button id="new" class="sec" style="margin-top:6px">🆕 新任务</button></div></div>');
+        h.push('<button id="new" class="sec" style="margin-top:6px">🆕 新对话</button></div></div>');
         h.push('<script nonce="' + n + '">');
         h.push('const vsapi = acquireVsCodeApi();');
         h.push('const msgs = document.getElementById("msgs");');
         h.push('function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}');
-        h.push('function append(role, text) { const div = document.createElement("div"); div.className = "msg " + role; div.textContent = esc(text); msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight; }');
+        // 追加消息：assistant/tool 长文本（>240 字符）折叠为一行摘要卡片，点击展开全文（仅展示核心步骤）
+        h.push('function append(role, text) { var div = document.createElement("div"); div.className = "msg " + role;');
+        h.push(' var t = String(text);');
+        h.push(' if ((role === "assistant" || role === "tool") && t.length > 240) {');
+        h.push('  var firstLine = (t.split(/\\r?\\n/).filter(function(l){return l.trim();})[0] || "").slice(0, 120);');
+        h.push('  var head = document.createElement("div"); head.className = "collapse-head";');
+        h.push('  var sum = "▸ " + (role === "tool" ? "命令执行结果" : "过程记录（点击展开）") + "：" + firstLine + (firstLine.length >= 120 ? "…" : "");');
+        h.push('  head.dataset.sum = sum; head.textContent = sum;');
+        h.push('  var body = document.createElement("div"); body.className = "collapse-body"; body.textContent = t;');
+        h.push('  head.onclick = function () { var open = body.classList.toggle("open"); head.textContent = open ? head.dataset.sum.replace("▸","▾") : head.dataset.sum; };');
+        h.push('  div.appendChild(head); div.appendChild(body);');
+        h.push(' } else { div.textContent = t; }');
+        h.push(' msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight; }');
+        // 命令授权卡片：呈现在对话流中，点击按钮回传决定（替代易被错过的弹窗）
+        h.push('function renderApproval(m) {');
+        h.push(' var div = document.createElement("div"); div.className = "msg approval";');
+        h.push(' var head = document.createElement("div"); head.textContent = m.safe ? "🔐 命令执行授权（白名单内）" : "⚠️ 命令执行授权（白名单外，请谨慎确认）";');
+        h.push(' var code = document.createElement("div"); code.className = "approval-cmd"; code.textContent = m.cmd;');
+        h.push(' var bar = document.createElement("div"); bar.className = "approval-bar";');
+        h.push(' [["allow","✅ 允许"],["always","🕘 总是允许"],["skip","⏭️ 跳过"],["abort","🛑 中止任务"]].forEach(function (b) {');
+        h.push('  var btn = document.createElement("button"); btn.className = "sec"; btn.textContent = b[1];');
+        h.push('  btn.onclick = function () { vsapi.postMessage({ type: "approvalDecision", id: m.id, decision: b[0], cmd: m.cmd });');
+        h.push('   bar.querySelectorAll("button").forEach(function (x) { x.disabled = true; }); };');
+        h.push('  bar.appendChild(btn); });');
+        h.push(' div.appendChild(head); div.appendChild(code); div.appendChild(bar);');
+        h.push(' msgs.appendChild(div); msgs.scrollTop = msgs.scrollHeight; }');
+        // 会话下拉刷新（会话状态变化后由扩展推送）
+        h.push('function renderSessions(list) { var sel = document.getElementById("sessions"); sel.innerHTML = "";');
+        h.push(' var ph = document.createElement("option"); ph.value = ""; ph.textContent = "📂 会话列表…"; sel.appendChild(ph);');
+        h.push(' (list || []).forEach(function (s) { var o = document.createElement("option"); o.value = s.id;');
+        h.push('  o.textContent = (s.unfinished ? "▶ " : "• ") + s.title + "（" + s.state + "）"; sel.appendChild(o); }); }');
         h.push('window.addEventListener("message", (e) => { const m = e.data;');
         h.push(' if (m.type === "append") { append(m.role, m.text); }');
+        h.push(' else if (m.type === "approval") { renderApproval(m); }');
+        h.push(' else if (m.type === "sessions") { renderSessions(m.list); }');
         h.push(' else if (m.type === "busy") { document.getElementById("status").textContent = m.busy ? "Zero 运行中…" : ""; }');
         h.push(' else if (m.type === "clear") { msgs.innerHTML = ""; } });');
         h.push('function send() { const t = document.getElementById("input").value.trim(); if (!t) return;');
@@ -1147,6 +1264,7 @@ class ZeroChatViewProvider {
         h.push('document.getElementById("new").onclick = () => vsapi.postMessage({ type: "new" });');
         h.push('document.getElementById("key").onclick = () => vsapi.postMessage({ type: "setApiKey" });');
         h.push('document.getElementById("cfg").onclick = () => vsapi.postMessage({ type: "openSettings" });');
+        h.push('document.getElementById("sessions").onchange = function (e) { if (e.target.value) { vsapi.postMessage({ type: "switchSession", id: e.target.value }); e.target.selectedIndex = 0; } };');
         h.push('document.getElementById("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });');
         h.push('append("system", ' + JSON.stringify(w) + ');');
         h.push('</script></body></html>');
@@ -1385,4 +1503,4 @@ function activate(context) {
 function deactivate() { /* 无需清理 */ }
 
 // 导出内部工具仅供冒烟测试使用（VS Code 运行时只使用 activate/deactivate）
-module.exports = { activate, deactivate, _internals: { compactMessages, llmReady, PROVIDERS, resolveLlm } };
+module.exports = { activate, deactivate, _internals: { compactMessages, llmReady, PROVIDERS, resolveLlm, approveCommand, setChatApprover: (fn) => { chatApproverFn = fn; } } };
