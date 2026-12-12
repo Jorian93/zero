@@ -573,6 +573,34 @@ function listRuns(ws) {
     return out.sort((a, b) => b.mtime - a.mtime);
 }
 
+/** 视为"已完成"的终态（其余状态均视为可恢复） */
+const TERMINAL_STATES = ['ARCHIVED', 'DONE'];
+
+/** 找出未完成的 Run（非终态），按时间倒序 */
+function findUnfinishedRuns(ws) {
+    return listRuns(ws).filter((r) => !TERMINAL_STATES.includes(r.state));
+}
+
+/** 恢复对话消息：优先 messages.json（机器可精确还原），旧 Run 回退 transcript 尾部重建上下文 */
+function restoreMessages(zeroDir, runDir) {
+    const saved = readJson(path.join(runDir, 'messages.json'));
+    if (Array.isArray(saved) && saved.length >= 2 && saved[0] && saved[0].role === 'system') {
+        return saved;
+    }
+    const tp = path.join(runDir, 'transcript.md');
+    const tail = fs.existsSync(tp) ? fs.readFileSync(tp, 'utf-8').slice(-4000) : '';
+    return [
+        { role: 'system', content: buildSystemPrompt(zeroDir) },
+        { role: 'user', content: '继续之前的任务（附最近上下文）：\n' + (tail || '（无历史记录）') }
+    ];
+}
+
+/** 持久化对话消息到 {runDir}/messages.json（供重载/重启后精确恢复） */
+function persistMessages(runDir, messages) {
+    try { writeText(path.join(runDir, 'messages.json'), JSON.stringify(messages, null, 2)); } catch (e) { /* 忽略 */ }
+}
+
+
 /** 生成 runId：yyyyMMdd-HHmmss-分类-短码 */
 function makeRunId(classification) {
     const d = new Date();
@@ -601,9 +629,10 @@ async function approveCommand(cmd) {
     return 'abort';
 }
 
-/** 追加运行记录到 transcript.md */
+/** 追加运行记录到 transcript.md（目录缺失时自愈创建） */
 function appendTranscript(runDir, role, content) {
     const p = path.join(runDir, 'transcript.md');
+    ensureDir(runDir);   // 自愈：外层流程变更/目录被清理时不至于 ENOENT
     const stamp = new Date().toISOString();
     fs.appendFileSync(p, `\n\n### [${stamp}] ${role}\n\n${content}\n`, 'utf-8');
 }
@@ -662,20 +691,26 @@ async function newRun() {
     await runnerLoop(ws, runDir, task, false);
 }
 
-/** 恢复未完成 Run（未达 ARCHIVED/DONE/ABORTED 的均可续跑） */
+/** 恢复未完成 Run（含因轮次上限中止的；优先精确恢复 messages.json 上下文） */
 async function resumeRun() {
     const ws = workspaceRoot();
     if (!ws) { return; }
-    const runs = listRuns(ws).filter((r) => !['ARCHIVED', 'DONE', 'ABORTED'].includes(r.state));
+    const runs = listRuns(ws).filter((r) => !TERMINAL_STATES.includes(r.state));
     if (!runs.length) { vscode.window.showInformationMessage('没有未完成的 Run'); return; }
     const pick = await vscode.window.showQuickPick(
         runs.map((r) => ({ label: `${r.id}（${r.state}）`, run: r })),
         { placeHolder: '选择要恢复的 Run' });
     if (!pick) { return; }
-    const transcriptPath = path.join(pick.run.dir, 'transcript.md');
-    const tail = fs.existsSync(transcriptPath) ? fs.readFileSync(transcriptPath, 'utf-8').slice(-3000) : '';
-    const task = (readJson(path.join(pick.run.dir, 'run.json')) || {}).task || '继续之前的任务';
-    await runnerLoop(ws, pick.run.dir, task + '\n\n（续跑上下文——最近记录）\n' + tail, true);
+    const runDir = pick.run.dir;
+    const messages = restoreMessages(zeroDirOf(ws), runDir);
+    messages.push({ role: 'user', content: '（用户：继续之前的任务）' });
+    appendTranscript(runDir, 'user', '（继续）');
+    updateRunJson(runDir, { state: 'EXECUTING' });
+    await conversationLoop(ws, runDir, messages, { aborted: false, pending: [] }, null);
+    const st = (((readJson(path.join(runDir, 'run.json')) || {}).state) || '');
+    st === 'ARCHIVED'
+        ? vscode.window.showInformationMessage(`Zero 任务完成：${path.basename(runDir)}`)
+        : vscode.window.showWarningMessage(`Zero 任务未完成（${st}）：${path.basename(runDir)}`);
 }
 
 /** 上下文压缩：总字符超预算时保留 system + 首个任务 + 最近若干轮，中间以说明占位（原地替换）。
@@ -708,6 +743,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
     const maxIter = cfg('runner.maxIterations') ?? 12;
     let allowAll = false;
     updateRunJson(runDir, { state: 'CLASSIFIED' });
+    persistMessages(runDir, messages);   // 起始即落盘，保证任意时刻可恢复
     for (let iter = 1; iter <= maxIter; iter++) {
         // 长任务上下文压缩：超预算时保留首尾、省略中间，避免撑爆上下文窗口
         if (compactMessages(messages)) { send('system', '💬 上下文较长，已自动压缩早期对话以继续'); }
@@ -728,6 +764,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
         catch (e) {
             log('LLM 调用失败: ' + e.message, 'ERROR');
             send('error', 'LLM 调用失败: ' + e.message);
+            persistMessages(runDir, messages);
             updateRunJson(runDir, { state: 'ABORTED' });
             appendTranscript(runDir, 'error', String(e.message));
             return;
@@ -745,6 +782,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
                 const verdict = allowAll ? 'allow' : await approveCommand(cmd);
                 if (verdict === 'abort') {
                     ctl.aborted = true;
+                    persistMessages(runDir, messages);
                     updateRunJson(runDir, { state: 'ABORTED' });
                     appendTranscript(runDir, 'system', '用户中止');
                     send('system', '任务已中止');
@@ -764,6 +802,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
                 const verdict = allowAll ? 'allow' : await approveCommand(`写入文件 ${rel}`);
                 if (verdict === 'abort') {
                     ctl.aborted = true;
+                    persistMessages(runDir, messages);
                     updateRunJson(runDir, { state: 'ABORTED' });
                     send('system', '任务已中止');
                     return;
@@ -782,6 +821,7 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
         }
         // —— 状态推进与完成判定 ——
         const done = text.includes('[DONE]');
+        persistMessages(runDir, messages);   // 每轮结束落盘，支持精确恢复
         updateRunJson(runDir, { state: done ? 'ARCHIVED' : (didAction ? 'EXECUTING' : 'CLASSIFIED') });
         if (done) {
             appendTranscript(runDir, 'system', '任务完成');
@@ -885,7 +925,18 @@ class ZeroChatViewProvider {
         this._view = view;
         view.webview.options = { enableScripts: true };
         const nonce = Math.random().toString(36).slice(2);
-        view.webview.html = this._html(nonce);
+        // 渲染时检测未完成 Run，写入欢迎提示（用户输入「继续」即可恢复）
+        let welcome = '已连接 Zero 多 Agent 系统。直接输入任务开始（如：分析本项目目录结构并输出概览报告）。';
+        try {
+            const ws = workspaceRoot();
+            if (ws) {
+                const uf = findUnfinishedRuns(ws);
+                if (uf.length) {
+                    welcome += `\n📌 检测到 ${uf.length} 个未完成 Run（最近：${path.basename(uf[0].dir)}，${uf[0].state}）。输入「继续」恢复最近一个；直接发送新任务将开启新 Run。`;
+                }
+            }
+        } catch (e) { /* 检测失败不影响渲染 */ }
+        view.webview.html = this._html(nonce, welcome);
         view.webview.onDidReceiveMessage((m) => this._onMessage(m));
     }
 
@@ -934,6 +985,22 @@ class ZeroChatViewProvider {
                 if (pick === '🔑 设置 API Key') { await promptApiKey(); }
                 else if (pick === '⚙️ 打开设置面板') { openSettingsPanel(); }
                 return;
+            }
+            // —— 会话挂接：未挂接 Run 且存在未完成 Run 时，「继续」恢复；否则开新 Run ——
+            let attachResume = false;
+            if (!this._runDir) {
+                const unfinished = findUnfinishedRuns(ws);
+                if (unfinished.length && /^(继续|continue|\/continue)$/i.test(text)) {
+                    this._runDir = unfinished[0].dir;
+                    attachResume = true;
+                    this._messages = restoreMessages(zeroDirOf(ws), this._runDir);
+                    this.append('system', `↩️ 已恢复 Run ${path.basename(this._runDir)}（${unfinished[0].state}），上下文已加载`);
+                } else {
+                    if (unfinished.length) {
+                        this.append('system', `📌 检测到 ${unfinished.length} 个未完成 Run（最近：${path.basename(unfinished[0].dir)}，${unfinished[0].state}）。输入「继续」恢复最近一个；直接发送新任务将开启新 Run。`);
+                    }
+                    this._runDir = path.join(zeroDirOf(ws), 'runs', makeRunId(null));
+                }
             }
             this._busy = true;
             this._ctl = { aborted: false, pending: [] };
@@ -987,9 +1054,10 @@ class ZeroChatViewProvider {
         }
     }
 
-    /** 聊天界面 HTML（CSP：仅本 nonce 脚本） */
-    _html(nonce) {
+    /** 聊天界面 HTML（CSP：仅本 nonce 脚本；welcome 为首条系统提示） */
+    _html(nonce, welcome) {
         const n = nonce;  // CSP 与 <script nonce> 必须使用同一随机串
+        const w = String(welcome || '已连接 Zero 多 Agent 系统。直接输入任务开始。');
         const h = [];
         h.push('<!DOCTYPE html><html><head><meta charset="utf-8">');
         h.push('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src ' + this._view.webview.cspSource + ' \'unsafe-inline\'; script-src \'nonce-' + n + '\';">');
@@ -1031,7 +1099,7 @@ class ZeroChatViewProvider {
         h.push('document.getElementById("key").onclick = () => vsapi.postMessage({ type: "setApiKey" });');
         h.push('document.getElementById("cfg").onclick = () => vsapi.postMessage({ type: "openSettings" });');
         h.push('document.getElementById("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });');
-        h.push('append("system", "已连接 Zero 多 Agent 系统。直接输入任务开始（如：分析本项目目录结构并输出概览报告）。");');
+        h.push('append("system", ' + JSON.stringify(w) + ');');
         h.push('</script></body></html>');
         return h.join('\n');
     }

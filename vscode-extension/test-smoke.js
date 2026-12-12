@@ -6,6 +6,7 @@
  */
 const Module = require('module');
 const path = require('path');
+const os = require('os');
 
 // —— 测试断言工具 ——
 function assert(cond, msg) { if (!cond) { console.error('FAIL: ' + msg); process.exit(1); } }
@@ -140,6 +141,50 @@ Module._load = function (request) {
     const r0 = resolveLlm();   // stub 配置全空 → deepseek 预设端点/模型/参数
     assert(r0.provider === 'deepseek' && r0.baseUrl === PROVIDERS.deepseek.baseUrl && r0.model === 'deepseek-chat'
         && r0.temperature === 0.2 && r0.maxTokens === 4096, 'resolveLlm 默认预设解析异常: ' + JSON.stringify(r0));
+
+    // 5) 会话恢复：未完成 Run 可通过「继续」挂接并精确恢复上下文
+    const fs = require('fs');
+    const wsDir = path.join(os.tmpdir(), 'zero-chat-ws-' + Date.now());
+    fs.mkdirSync(path.join(wsDir, '.zero', 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, '.zero', 'agents', 'zero.md'), '# Zero 协议（测试桩）', 'utf-8');
+    const testRunId = 'test-run-1';
+    const testRunDir = path.join(wsDir, '.zero', 'runs', testRunId);
+    fs.mkdirSync(testRunDir, { recursive: true });
+    fs.writeFileSync(path.join(testRunDir, 'run.json'),
+        JSON.stringify({ runId: testRunId, task: 'demo', state: 'EXECUTING' }), 'utf-8');
+    const savedMsgs = [{ role: 'system', content: 'SYS' }, { role: 'user', content: '任务：写一份报告' }];
+    fs.writeFileSync(path.join(testRunDir, 'messages.json'), JSON.stringify(savedMsgs), 'utf-8');
+    fs.writeFileSync(path.join(testRunDir, 'transcript.md'), '### 历史\n', 'utf-8');
+    vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: wsDir } }];
+    // LLM 指向必失败的本地端口：快速验证「挂接+恢复」而非生成内容
+    vscodeStub.workspace.getConfiguration = () => ({
+        get: (k) => ({ 'llm.baseUrl': 'http://127.0.0.1:9/v1', 'llm.model': 'test-model', 'llm.provider': 'custom',
+            'llm.temperature': 0.2, 'llm.maxTokens': 16 }[k]),
+        update: async () => {}
+    });
+    // 重载聊天视图 → 欢迎语应提示未完成 Run
+    chatProvider.resolveWebviewView(view, {}, {});
+    assert(/未完成 Run/.test(view.webview.html), '重载后欢迎语未提示未完成 Run');
+    // 发送「继续」→ 挂接到未完成 Run 并恢复 messages.json
+    posted.length = 0;
+    await chatHandler({ type: 'send', text: '继续' });
+    assert(chatProvider._runDir === testRunDir, '未挂接到未完成 Run');
+    assert(chatProvider._messages.length === savedMsgs.length + 1, '恢复的消息数量异常: ' + chatProvider._messages.length);
+    assert(chatProvider._messages[0].content === 'SYS', 'system 提示未恢复');
+    assert(chatProvider._messages[chatProvider._messages.length - 1].content === '继续', '续跑指令未入列');
+    assert(posted.some((m) => m.type === 'append' && /已恢复 Run/.test(m.text)), '未提示恢复成功');
+    // 挂接后 LLM 快速失败属预期 → run.json 应为 ABORTED（可再次「继续」）
+    const stAfter = (JSON.parse(fs.readFileSync(path.join(testRunDir, 'run.json'), 'utf-8')) || {}).state;
+    assert(stAfter === 'ABORTED', '挂接续跑后状态异常: ' + stAfter);
+    // 清空挂接，发送全新任务 → 应新建第二个 Run
+    chatProvider._runDir = null; chatProvider._messages = [];
+    await chatHandler({ type: 'send', text: '新任务：做个页面' });
+    const runsNow = fs.readdirSync(path.join(wsDir, '.zero', 'runs')).filter((d) => !d.startsWith('.'));
+    assert(runsNow.length === 2, '新任务应新建 Run，实际: ' + runsNow.join(','));
+    // 清理测试工作区
+    vscodeStub.workspace.workspaceFolders = undefined;
+    fs.rmSync(wsDir, { recursive: true, force: true });
+    console.log('  会话恢复场景 OK');
 
     // 4) 全部命令已注册
     for (const c of ['zero.install', 'zero.verify', 'zero.uninstall', 'zero.newRun', 'zero.resumeRun',
