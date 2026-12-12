@@ -129,6 +129,34 @@ const SECRET_KEY = 'zero.llm.apiKey';
 
 let outChannel = null;
 let secrets = null;
+let extContext = null;
+
+/** 探测本机常见代理端口（Clash 7890/7897，V2Ray 10809，SS 1080，Privoxy 8118） */
+const PROXY_PORTS = [7890, 7897, 10809, 1080, 8118];
+async function detectLocalProxy() {
+    const net = require('net');
+    for (const port of PROXY_PORTS) {
+        const ok = await new Promise((resolve) => {
+            const s = new net.Socket();
+            const done = (v) => { s.destroy(); resolve(v); };
+            s.setTimeout(500, () => done(false));
+            s.once('connect', () => done(true));
+            s.once('error', () => done(false));
+            s.connect(port, '127.0.0.1');
+        });
+        if (ok) { return 'http://127.0.0.1:' + port; }
+    }
+    return null;
+}
+
+/** 扩展内置运行时快照根目录（随 .vsix 分发，离线安装首选） */
+function bundledRoot() {
+    try {
+        if (!extContext) { return null; }
+        const p = extContext.asAbsolutePath('runtime');
+        return fs.existsSync(path.join(p, 'agents')) ? p : null;
+    } catch (e) { return null; }
+}
 
 /** 输出日志到 Zero 输出通道 */
 function log(msg, level = 'INFO') {
@@ -300,46 +328,66 @@ async function testLlm() {
     return true;
 }
 
-/** 获取 Zero 源根目录：localSource 优先 → git clone（代理）→ PowerShell zip 下载（代理） */
-async function fetchSource(runDir) {
+/** 获取 Zero 源根目录：localSource → 扩展内置快照（离线）→ GitHub（git 克隆重试/代理自动探测 → zip 下载）。
+
+    返回 { root, via, tmp }；tmp 非 null 时调用方在复制完成后应 rmRf(tmp)。
+*/
+async function fetchSource() {
     // 0) 本地源优先（开发调试 / 离线安装）
     const local = cfg('install.localSource');
     if (local && fs.existsSync(path.join(local, 'agents'))) {
         log('使用本地源: ' + local);
         return { root: local, via: 'local', tmp: null };
     }
+    // 0.5) 扩展内置运行时快照（随 .vsix 分发；zero.install.source=github 可强制走网络更新）
+    const bundled = bundledRoot();
+    if (bundled && cfg('install.source') !== 'github') {
+        log('使用扩展内置运行时快照: ' + bundled);
+        return { root: bundled, via: 'bundled', tmp: null };
+    }
     const sourceUrl = cfg('install.sourceUrl') || 'https://github.com/Jorian93/zero';
     const branch = cfg('install.branch') || 'main';
-    const proxy = cfg('install.proxy') || '';
+    let proxy = cfg('install.proxy') || '';
+    if (proxy === 'auto') { proxy = await detectLocalProxy(); log('代理探测: ' + (proxy || '未发现本地代理'), 'WARN'); }
     const tmp = path.join(os.tmpdir(), 'zero-src-' + Date.now());
     ensureDir(tmp);
-    // 1) git 克隆（--depth 1，代理可选）
-    const proxyArgs = proxy ? `-c http.proxy=${proxy} -c https.proxy=${proxy}` : '';
-    const r = await execShell(
-        `git ${proxyArgs} clone --depth 1 --branch ${branch} ${sourceUrl} "${path.join(tmp, 'repo')}"`,
-        tmp, 300000);
-    if (r.code === 0 && fs.existsSync(path.join(tmp, 'repo', 'agents'))) {
-        log('源获取方式: git clone');
-        return { root: path.join(tmp, 'repo'), via: 'git', tmp };
+    const errors = [];
+    // 1) git 克隆（2 次尝试；直连失败自动探测本地代理重试）
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        const p = attempt === 2 && !proxy ? (await detectLocalProxy()) : proxy;
+        const proxyArgs = p ? `-c http.proxy=${p} -c https.proxy=${p}` : '';
+        const r = await execShell(`git ${proxyArgs} clone --depth 1 --branch ${branch} ${sourceUrl} "${path.join(tmp, 'repo')}"`, tmp, 300000);
+        if (r.code === 0 && fs.existsSync(path.join(tmp, 'repo', 'agents'))) {
+            log('源获取方式: git clone（' + (p || '直连') + '）');
+            return { root: path.join(tmp, 'repo'), via: 'git', tmp };
+        }
+        errors.push(`git#${attempt}(${p || '直连'}): ${r.out.slice(0, 100)}`);
+        if (attempt === 1 && !p) { const d = await detectLocalProxy(); if (d) { proxy = d; log('直连失败，改用本地代理重试: ' + d, 'WARN'); } }
     }
-    log('git 克隆失败(code=' + r.code + '): ' + r.out.slice(0, 200) + '，改用 zip 下载', 'WARN');
-    // 2) PowerShell 下载 zip 归档 + 解压（无需 git）
+    // 2) zip 归档（PowerShell；关闭进度条提速；下载产物校验，避免误导性报错）
     const zipUrl = `${sourceUrl}/archive/refs/heads/${branch}.zip`;
     const zipPath = path.join(tmp, 'src.zip');
     const proxyArg = proxy ? ` -Proxy ${proxy}` : '';
     const dl = await execShell(
-        `powershell -NoProfile -Command "Invoke-WebRequest '${zipUrl}' -OutFile '${zipPath}'${proxyArg} -UseBasicParsing"`,
+        `powershell -NoProfile -Command "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest '${zipUrl}' -OutFile '${zipPath}'${proxyArg} -UseBasicParsing"`,
         tmp, 300000);
-    const up = await execShell(
-        `powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${tmp}' -Force"`,
-        tmp, 180000);
-    const inner = path.join(tmp, 'zero-' + branch);
-    if (up.code === 0 && fs.existsSync(path.join(inner, 'agents'))) {
-        log('源获取方式: zip 归档');
-        return { root: inner, via: 'zip', tmp };
+    const zipOk = dl.code === 0 && fs.existsSync(zipPath) && fs.statSync(zipPath).size > 1000;
+    if (!zipOk) {
+        errors.push(`zip下载: ${(dl.out || '产物缺失').slice(0, 100)}`);
+    } else {
+        const up = await execShell(
+            `powershell -NoProfile -Command "Expand-Archive -Path '${zipPath}' -DestinationPath '${tmp}' -Force"`,
+            tmp, 180000);
+        const inner = path.join(tmp, 'zero-' + branch);
+        if (up.code === 0 && fs.existsSync(path.join(inner, 'agents'))) {
+            log('源获取方式: zip 归档');
+            return { root: inner, via: 'zip', tmp };
+        }
+        errors.push(`zip解压: ${(up.out || '').slice(0, 100)}`);
     }
     rmRf(tmp);
-    throw new Error(`获取源失败：git 与 zip 下载均不可用（检查网络/代理设置）。git: ${r.out.slice(0, 120)} | zip: ${up.out.slice(0, 120)}`);
+    throw new Error('获取源失败。尝试记录：' + errors.join(' | ') +
+        '。建议：设置 zero.install.proxy（如 http://127.0.0.1:7890）、zero.install.localSource（本地 Zero 仓库），或重装带内置快照的扩展。');
 }
 
 /** 安装/更新 .zero 到工作区（--force 语义由调用方把关；保留自定义资产） */
@@ -520,6 +568,7 @@ function unwireIde(ws) {
 async function ensureZeroInstalled(ws) {
     const src = await fetchSource();
     const res = installLocal(ws, src.root, cfg('install.mode'));
+    if (src.tmp) { rmRf(src.tmp); }   // 清理网络克隆/解压临时目录
     const runsDir = path.join(ws, '.zero', 'runs');
     ensureDir(runsDir);
     ensureDir(path.join(ws, '.zero', 'logs'));
@@ -533,7 +582,7 @@ async function ensureZeroInstalled(ws) {
         writeText(giPath, '# Zero 运行态（任务工件与日志）\n' + entries.join('\n') + '\n');
     }
     let ide = {};
-    if (cfg('ide.wiring')) { ide = wireIde(ws, '.zero'); }
+    if (cfg('ide.wiring') !== false) { ide = wireIde(ws, '.zero'); }   // 默认接线；显式 false 才跳过
     const v = verifyInstall(res.zeroDir);
     return { res, v, ide };
 }
@@ -1138,6 +1187,9 @@ function openSettingsPanel() {
     html.push('<div><label>maxTokens（-1 = 跟随供应商预设）</label><input id="maxTokens" type="number" value="' + (cfg('llm.maxTokens') ?? -1) + '"></div></div>');
     html.push('<button id="applyLlm">应用 LLM 设置</button> <button id="testLlm">🧪 测试连接</button>');
     html.push('<h3>安装与网络</h3>');
+    html.push('<label>安装源</label><select id="installSource">' +
+        '<option value="bundled" ' + (cfg('install.source') !== 'github' ? 'selected' : '') + '>扩展内置快照（离线秒装）</option>' +
+        '<option value="github" ' + (cfg('install.source') === 'github' ? 'selected' : '') + '>GitHub 最新版</option></select>');
     html.push('<label>源仓库</label><input id="sourceUrl" value="' + esc(cfg('install.sourceUrl')) + '">');
     html.push('<div class="row"><div><label>分支</label><input id="branch" value="' + esc(cfg('install.branch')) + '"></div>');
     html.push('<div><label>代理（可选）</label><input id="proxy" value="' + esc(cfg('install.proxy')) + '" placeholder="http://127.0.0.1:7890"></div></div>');
@@ -1174,7 +1226,7 @@ function openSettingsPanel() {
     html.push(' temperature: numOr("temperature"), maxTokens: numOr("maxTokens"), apiKey: val("apiKey") }});');
     html.push('document.getElementById("testLlm").onclick = () => vsapi.postMessage({type:"testLlm"});');
     html.push('document.getElementById("applyOther").onclick = () => vsapi.postMessage({type:"applyOther", v:{');
-    html.push(' sourceUrl: val("sourceUrl"), branch: val("branch"), proxy: val("proxy"), localSource: val("localSource"),');
+    html.push(' sourceUrl: val("sourceUrl"), branch: val("branch"), proxy: val("proxy"), localSource: val("localSource"), installSource: val("installSource"),');
     html.push(' maxIterations: num("maxIterations"), passThreshold: num("passThreshold"),');
     html.push(' autoApprove: chk("autoApprove"), ideWiring: chk("ideWiring") }});');
     html.push('window.addEventListener("message", (e) => { document.getElementById("msg").textContent = e.data.text || ""; });</script>');
@@ -1197,6 +1249,7 @@ function openSettingsPanel() {
             const map = {
                 'install.sourceUrl': m.v.sourceUrl, 'install.branch': m.v.branch,
                 'install.proxy': m.v.proxy, 'install.localSource': m.v.localSource,
+                'install.source': m.v.installSource,
                 'runner.maxIterations': m.v.maxIterations, 'quality.passThreshold': m.v.passThreshold,
                 'runner.autoApprove': m.v.autoApprove, 'ide.wiring': m.v.ideWiring
             };
@@ -1230,6 +1283,7 @@ function openSettingsPanel() {
 /** 扩展激活：初始化存储、注册命令与侧边栏视图 */
 function activate(context) {
     secrets = context.secrets;
+    extContext = context;
     log('Zero 扩展已激活');
 
     const provider = new ZeroTreeProvider();

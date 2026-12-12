@@ -186,6 +186,27 @@ Module._load = function (request) {
     fs.rmSync(wsDir, { recursive: true, force: true });
     console.log('  会话恢复场景 OK');
 
+    // 6) 一键安装：扩展内置快照（离线）+ IDE 接线 + runs 目录
+    const rtDir = path.join(__dirname, 'runtime');
+    fs.mkdirSync(path.join(rtDir, 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(rtDir, 'agents', 'zero.md'), '# Zero 协议（测试快照）', 'utf-8');
+    fs.mkdirSync(path.join(rtDir, 'spec', 'prompt'), { recursive: true });
+    fs.writeFileSync(path.join(rtDir, 'spec', 'prompt', 'zero-bootstrap.md'), 'bootstrap（测试快照）', 'utf-8');
+    ctx.asAbsolutePath = (p) => path.join(__dirname, p);   // 指向内置快照
+    const wsDir2 = path.join(os.tmpdir(), 'zero-bundled-ws-' + Date.now());
+    fs.mkdirSync(wsDir2, { recursive: true });
+    vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: wsDir2 } }];
+    await commands['zero.install']();
+    assert(fs.existsSync(path.join(wsDir2, '.zero', 'agents', 'zero.md')), 'bundled 安装未生成 .zero/agents');
+    assert(fs.existsSync(path.join(wsDir2, '.github', 'copilot-instructions.md')), 'IDE 接线缺失');
+    assert(fs.existsSync(path.join(wsDir2, '.zero', 'runs')), 'runs 目录缺失');
+    assert(fs.existsSync(path.join(wsDir2, 'zero-bootstrap.md')), '引导词副本缺失');
+    // 清理
+    vscodeStub.workspace.workspaceFolders = undefined;
+    fs.rmSync(wsDir2, { recursive: true, force: true });
+    fs.rmSync(rtDir, { recursive: true, force: true });
+    console.log('  内置快照安装 OK');
+
     // 4) 全部命令已注册
     for (const c of ['zero.install', 'zero.verify', 'zero.uninstall', 'zero.newRun', 'zero.resumeRun',
         'zero.openRunsFolder', 'zero.openRunDir', 'zero.testLlm', 'zero.setApiKey',

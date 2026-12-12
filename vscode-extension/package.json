@@ -2,7 +2,7 @@
   "name": "zero",
   "displayName": "Zero — 多 Agent 任务系统",
   "description": "Zero 多 Agent 系统的 VS Code / Cursor 交互入口：一键安装 .zero 运行时、常见 LLM API 设置（DeepSeek/Moonshot/通义/智谱/Ollama/OpenAI）、任务运行面板与用户可修改配置。",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "Jorian93",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
@@ -56,6 +56,12 @@
           "type": "string",
           "default": "",
           "description": "网络代理，如 http://127.0.0.1:7890（git 克隆与下载走此代理）"
+        },
+        "zero.install.source": {
+          "type": "string",
+          "enum": ["bundled", "github"],
+          "default": "bundled",
+          "description": "安装源：bundled=扩展内置运行时快照（离线秒装，随扩展更新）；github=从源仓库拉取最新版"
         },
         "zero.install.mode": {
           "type": "string",
