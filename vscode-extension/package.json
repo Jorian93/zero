@@ -2,7 +2,7 @@
   "name": "zero",
   "displayName": "Zero — 多 Agent 任务系统",
   "description": "Zero 多 Agent 系统的 VS Code / Cursor 交互入口：一键安装 .zero 运行时、常见 LLM API 设置（DeepSeek/Moonshot/通义/智谱/Ollama/OpenAI）、任务运行面板与用户可修改配置。",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "Jorian93",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
@@ -55,7 +55,7 @@
         },
         "zero.ide.wiring": { "type": "boolean", "default": true, "description": "安装时接入 IDE 自动识别（copilot-instructions.md / .clinerules / 聊天模式）" },
         "zero.runner.enabled": { "type": "boolean", "default": true, "description": "启用内置运行器（用配置的 LLM 直接驱动 Zero 任务循环）" },
-        "zero.runner.maxIterations": { "type": "number", "default": 12, "description": "单次任务最大协调轮次" },
+        "zero.runner.maxIterations": { "type": "number", "default": 20, "description": "单次任务最大协调轮次（长任务可调大；达到上限后输入「继续」可在原 Run 续跑）" },
         "zero.runner.autoApprove": { "type": "boolean", "default": false, "description": "自动批准命令执行（关闭时逐条弹窗确认）" },
         "zero.runner.commandAllowPrefixes": {
           "type": "array",

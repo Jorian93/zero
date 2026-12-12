@@ -158,6 +158,32 @@ async function chatComplete(messages, maxTokensOverride) {
     return text;
 }
 
+/** 弹出 API Key 输入框并存入加密存储（命令与聊天视图共用） */
+async function promptApiKey() {
+    const key = await vscode.window.showInputBox({
+        prompt: '输入 LLM API Key（存入加密存储，不落盘明文）', password: true, ignoreFocusOut: true
+    });
+    if (key && key.trim()) {
+        await secrets.store(SECRET_KEY, key.trim());
+        vscode.window.showInformationMessage('Zero：API Key 已保存 ✅');
+        return true;
+    }
+    return false;
+}
+
+/** 判断 LLM 是否具备调用条件（本地端点无需 Key；云端需 Key + baseUrl/model） */
+async function llmReady() {
+    const llm = resolveLlm();
+    if (!llm.baseUrl || !llm.model) {
+        return { ok: false, reason: 'baseUrl/model 未配置（请打开设置面板选择服务商或填写）' };
+    }
+    const local = llm.provider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(llm.baseUrl);
+    if (!local && !(await getApiKey())) {
+        return { ok: false, reason: '尚未设置 API Key' };
+    }
+    return { ok: true };
+}
+
 /** 测试 LLM 连接：发送极小请求验证连通与鉴权 */
 async function testLlm() {
     const llm = resolveLlm();
@@ -549,6 +575,27 @@ async function resumeRun() {
     await runnerLoop(ws, pick.run.dir, task + '\n\n（续跑上下文——最近记录）\n' + tail, true);
 }
 
+/** 上下文压缩：总字符超预算时保留 system + 首个任务 + 最近若干轮，中间以说明占位（原地替换）。
+
+    返回 true 表示发生了压缩。供长任务循环每轮开始前调用，避免上下文无限增长。
+*/
+function compactMessages(messages, maxChars = 70000) {
+    const total = messages.reduce((s, m) => s + (m.content || '').length, 0);
+    if (total <= maxChars || messages.length < 4) { return false; }
+    const head = messages.slice(0, 2);   // system 提示 + 首个任务
+    const tail = [];
+    let acc = 0;
+    for (let i = messages.length - 1; i >= 2; i--) {
+        const len = (messages[i].content || '').length;
+        if (acc + len > maxChars - 5000) { break; }
+        tail.unshift(messages[i]);
+        acc += len;
+    }
+    const note = { role: 'user', content: '（注：中间较早的对话与命令输出已省略以节省上下文；完整记录见 .zero/runs/{runId}/transcript.md）' };
+    messages.splice(0, messages.length, ...head, note, ...tail);
+    return true;
+}
+
 /** 对话核心循环：驱动 LLM → 解析指令 → 审批执行 → 回喂结果 → 直至 [DONE]/中止/超限。
 
     ctl: { aborted, pending[] }（中止标记与待补充输入队列）；emit(role, text)：对话事件回调（可为 null）。
@@ -559,6 +606,8 @@ async function conversationLoop(ws, runDir, messages, ctl, emit) {
     let allowAll = false;
     updateRunJson(runDir, { state: 'CLASSIFIED' });
     for (let iter = 1; iter <= maxIter; iter++) {
+        // 长任务上下文压缩：超预算时保留首尾、省略中间，避免撑爆上下文窗口
+        if (compactMessages(messages)) { send('system', '💬 上下文较长，已自动压缩早期对话以继续'); }
         if (ctl.aborted) {
             updateRunJson(runDir, { state: 'ABORTED' });
             appendTranscript(runDir, 'system', '已中止');
@@ -760,6 +809,8 @@ class ZeroChatViewProvider {
             this.append('system', '🆕 新任务会话已就绪，请输入任务描述。');
             return;
         }
+        if (m.type === 'setApiKey') { await promptApiKey(); return; }
+        if (m.type === 'openSettings') { openSettingsPanel(); return; }
         if (m.type === 'send') {
             const text = String(m.text || '').trim();
             if (!text) { return; }
@@ -772,6 +823,15 @@ class ZeroChatViewProvider {
             }
             const ws = workspaceRoot();
             if (!ws) { this.append('system', '⚠️ 请先打开一个工作区文件夹'); return; }
+            // LLM 就绪检查：未配 Key/模型时给出引导（弹出设置入口）而非直接报错
+            const ready = await llmReady();
+            if (!ready.ok) {
+                this.append('system', '⚠️ ' + ready.reason + '。点右上角 🔑 设置 API Key，或 ⚙️ 打开设置面板。');
+                const pick = await vscode.window.showWarningMessage('Zero：' + ready.reason, '🔑 设置 API Key', '⚙️ 打开设置面板');
+                if (pick === '🔑 设置 API Key') { await promptApiKey(); }
+                else if (pick === '⚙️ 打开设置面板') { openSettingsPanel(); }
+                return;
+            }
             this._busy = true;
             this._ctl = { aborted: false, pending: [] };
             this.post({ type: 'busy', busy: true });
@@ -784,29 +844,32 @@ class ZeroChatViewProvider {
                         () => ensureZeroInstalled(ws));
                     this.append('system', '✅ 安装完成');
                 }
-                // Run 生命周期：不存在或已终态 → 新建；否则在同一 Run 内续聊
+                // Run 生命周期：无 Run 或已完成（ARCHIVED/DONE）→ 新 Run，但保留对话上下文（支持多轮追问）；
+                // 进行中或因轮次上限中止（ABORTED）→ 同一 Run 续跑（上下文完整保留）
                 const st = this._runDir ? (((readJson(path.join(this._runDir, 'run.json')) || {}).state) || '') : '';
-                if (!this._runDir || ['ARCHIVED', 'DONE', 'ABORTED'].includes(st)) {
+                const newRun = !this._runDir || st === 'ARCHIVED' || st === 'DONE';
+                if (newRun) {
                     this._runDir = path.join(zeroDirOf(ws), 'runs', makeRunId(null));
                     ensureDir(this._runDir);
                     updateRunJson(this._runDir, { runId: path.basename(this._runDir), task: text, state: 'RECEIVED', createdAt: new Date().toISOString() });
-                    this._messages = [
-                        { role: 'system', content: buildSystemPrompt(zeroDirOf(ws)) },
-                        { role: 'user', content: text }
-                    ];
-                    appendTranscript(this._runDir, 'user', text);
-                    this._ws = ws;
-                } else {
-                    appendTranscript(this._runDir, 'user', text);
-                    this._messages.push({ role: 'user', content: text });
+                } else if (st === 'ABORTED') {
+                    updateRunJson(this._runDir, { state: 'EXECUTING' });
+                    this.append('system', '↩️ 在原 Run 中继续（上下文已保留）');
                 }
+                if (this._messages.length === 0) {
+                    this._messages.push({ role: 'system', content: buildSystemPrompt(zeroDirOf(ws)) });
+                }
+                appendTranscript(this._runDir, 'user', text);
+                this._messages.push({ role: 'user', content: text });
+                this._ws = ws;
                 await conversationLoop(ws, this._runDir, this._messages, this._ctl, (role, t) => this.append(role, t));
-                // 终态后重置，下一条消息开启新 Run
+                // 终态处理：完成 → 下条消息开新 Run（对话上下文保留）；中止 → 可输入「继续」原 Run 续跑
                 const st2 = (((readJson(path.join(this._runDir, 'run.json')) || {}).state) || '');
-                if (['ARCHIVED', 'DONE', 'ABORTED'].includes(st2)) {
-                    this.append('system', `Run 已结束（${st2}）。继续输入将开始新的 Run。`);
-                    this._runDir = null;
-                    this._messages = [];
+                if (st2 === 'ARCHIVED' || st2 === 'DONE') {
+                    this.append('system', `✅ Run 已完成（${st2}）。对话上下文已保留：可继续追问，或直接输入新任务。`);
+                    this._runDir = null;   // 保留 _messages 以支持多轮连续对话
+                } else if (st2 === 'ABORTED') {
+                    this.append('system', '⏸️ Run 已中止/达到轮次上限。输入「继续」可在原 Run 续跑（上下文保留）。');
                 }
             } catch (e) {
                 const msg = String((e && e.message) || e);
@@ -830,6 +893,8 @@ class ZeroChatViewProvider {
         h.push('<style>');
         h.push('body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);margin:0;display:flex;flex-direction:column;height:100vh;font-size:13px}');
         h.push('#msgs{flex:1;overflow-y:auto;padding:8px 10px}');
+        h.push('#top{display:flex;justify-content:space-between;align-items:center;padding:4px 10px;border-bottom:1px solid var(--vscode-panel-border);font-weight:600}');
+        h.push('#top button{padding:2px 8px;margin:0}');
         h.push('.msg{margin:6px 0;padding:8px 10px;border-radius:8px;line-height:1.5;white-space:pre-wrap;word-break:break-word}');
         h.push('.user{background:var(--vscode-button-background);color:var(--vscode-button-foreground);margin-left:32px}');
         h.push('.assistant{background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border)}');
@@ -841,6 +906,7 @@ class ZeroChatViewProvider {
         h.push('button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:none;padding:6px 10px;cursor:pointer}');
         h.push('button.sec{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}');
         h.push('</style></head><body>');
+        h.push('<div id="top"><span>Zero 对话</span><span><button id="key" class="sec" title="设置 API Key">🔑 设置 Key</button> <button id="cfg" class="sec" title="打开设置面板">⚙️ 设置</button></span></div>');
         h.push('<div id="msgs"></div><div id="status"></div>');
         h.push('<div id="bar"><textarea id="input" placeholder="输入任务或补充说明（Enter 发送，Shift+Enter 换行）"></textarea>');
         h.push('<div><button id="send">发送</button><br><button id="abort" class="sec" style="margin-top:6px">⏹ 中止</button>');
@@ -859,6 +925,8 @@ class ZeroChatViewProvider {
         h.push('document.getElementById("send").onclick = send;');
         h.push('document.getElementById("abort").onclick = () => vsapi.postMessage({ type: "abort" });');
         h.push('document.getElementById("new").onclick = () => vsapi.postMessage({ type: "new" });');
+        h.push('document.getElementById("key").onclick = () => vsapi.postMessage({ type: "setApiKey" });');
+        h.push('document.getElementById("cfg").onclick = () => vsapi.postMessage({ type: "openSettings" });');
         h.push('document.getElementById("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });');
         h.push('append("system", "已连接 Zero 多 Agent 系统。直接输入任务开始（如：分析本项目目录结构并输出概览报告）。");');
         h.push('</script></body></html>');
@@ -889,7 +957,7 @@ function openSettingsPanel() {
     html.push('<div class="row"><div><label>温度</label><input id="temperature" type="number" step="0.1" value="' + (cfg('llm.temperature') ?? 0.2) + '"></div>');
     html.push('<div><label>maxTokens</label><input id="maxTokens" type="number" value="' + (cfg('llm.maxTokens') ?? 4096) + '"></div></div>');
     html.push('<label>API Key（写入加密存储，不落盘明文；已设置则留空保持不变）</label><input id="apiKey" type="password">');
-    html.push('<button id="applyLlm">应用 LLM 设置</button>');
+    html.push('<button id="applyLlm">应用 LLM 设置</button> <button id="testLlm">🧪 测试连接</button>');
     html.push('<h3>安装与网络</h3>');
     html.push('<label>源仓库</label><input id="sourceUrl" value="' + esc(cfg('install.sourceUrl')) + '">');
     html.push('<div class="row"><div><label>分支</label><input id="branch" value="' + esc(cfg('install.branch')) + '"></div>');
@@ -909,6 +977,7 @@ function openSettingsPanel() {
     html.push('document.getElementById("applyLlm").onclick = () => vsapi.postMessage({type:"applyLlm", v:{');
     html.push(' provider: val("provider"), baseUrl: val("baseUrl"), model: val("model"),');
     html.push(' temperature: num("temperature"), maxTokens: num("maxTokens"), apiKey: val("apiKey") }});');
+    html.push('document.getElementById("testLlm").onclick = () => vsapi.postMessage({type:"testLlm"});');
     html.push('document.getElementById("applyOther").onclick = () => vsapi.postMessage({type:"applyOther", v:{');
     html.push(' sourceUrl: val("sourceUrl"), branch: val("branch"), proxy: val("proxy"), localSource: val("localSource"),');
     html.push(' maxIterations: num("maxIterations"), passThreshold: num("passThreshold"),');
@@ -941,6 +1010,20 @@ function openSettingsPanel() {
             }
             panel.webview.postMessage({ text: '✅ 安装/运行配置已应用' });
             log('安装与运行配置已更新');
+        } else if (m.type === 'testLlm') {
+            // 面板内测试连接：就绪检查 → 真实调用一次极小请求 → 结果回显到面板
+            panel.webview.postMessage({ text: '⏳ 正在测试 LLM 连接…' });
+            try {
+                const ready = await llmReady();
+                if (!ready.ok) {
+                    panel.webview.postMessage({ text: '❌ ' + ready.reason + '（填写后点「应用 LLM 设置」再测）' });
+                } else {
+                    await chatComplete([{ role: 'user', content: '回复两个字：正常' }], 16);
+                    panel.webview.postMessage({ text: '✅ LLM 连接成功（' + resolveLlm().provider + ' / ' + resolveLlm().model + '）' });
+                }
+            } catch (e) {
+                panel.webview.postMessage({ text: '❌ 测试失败：' + String((e && e.message) || e) });
+            }
         }
     });
 }
@@ -1040,12 +1123,7 @@ function activate(context) {
                 catch (e) { vscode.window.showErrorMessage('LLM 测试失败: ' + e.message); }
             });
     }));
-    context.subscriptions.push(vscode.commands.registerCommand('zero.setApiKey', async () => {
-        const key = await vscode.window.showInputBox({
-            prompt: '输入 API Key（将存入加密存储，不落盘明文）', password: true
-        });
-        if (key) { await secrets.store(SECRET_KEY, key.trim()); vscode.window.showInformationMessage('API Key 已保存'); }
-    }));
+    context.subscriptions.push(vscode.commands.registerCommand('zero.setApiKey', () => promptApiKey()));
 
     // 设置面板
     context.subscriptions.push(vscode.commands.registerCommand('zero.openSettingsPanel', () => openSettingsPanel()));
@@ -1053,4 +1131,5 @@ function activate(context) {
 
 function deactivate() { /* 无需清理 */ }
 
-module.exports = { activate, deactivate };
+// 导出内部工具仅供冒烟测试使用（VS Code 运行时只使用 activate/deactivate）
+module.exports = { activate, deactivate, _internals: { compactMessages, llmReady } };
