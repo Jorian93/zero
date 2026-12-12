@@ -28,17 +28,30 @@ code --install-extension zero-0.1.0.vsix     # 或在编辑器中：扩展面板
 
 ## LLM 设置说明
 
-| 服务商 | baseUrl 预设 | 模型预设 |
-|---|---|---|
-| deepseek | https://api.deepseek.com/v1 | deepseek-chat |
-| moonshot | https://api.moonshot.cn/v1 | moonshot-v1-8k |
-| qwen | https://dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus |
-| zhipu | https://open.bigmodel.cn/api/paas/v4 | glm-4-flash |
-| ollama | http://127.0.0.1:11434/v1 | qwen2.5:7b |
-| openai | https://api.openai.com/v1 | gpt-4o-mini |
-| custom | 自填 | 自填 |
+**只需两步：选供应商 → 粘贴 API Key**。端点、模型列表（含默认模型）、推荐参数（temperature/maxTokens）全部自动带出；
+设置面板里「🔑 获取 Key」直接打开对应控制台，「🧪 测试连接」当场验证。参数填 `-1` 表示跟随供应商预设，填具体值则覆盖。
 
-API Key 存于 VS Code SecretStorage（操作系统级加密），不会出现在配置文件或日志中。
+| 供应商 | 端点预设 | 默认模型（可选模型） |
+|---|---|---|
+| DeepSeek ⭐默认 | api.deepseek.com/v1 | deepseek-chat（deepseek-reasoner） |
+| Moonshot / Kimi | api.moonshot.cn/v1 | moonshot-v1-32k（kimi-k2-0905-preview, v1-8k/128k） |
+| 通义千问（百炼） | dashscope.aliyuncs.com/compatible-mode/v1 | qwen-plus（qwen-max, turbo, long, qwen3-coder-plus） |
+| 智谱 GLM | open.bigmodel.cn/api/paas/v4 | glm-4-flash 免费（glm-4.5, 4.5-air, 4-plus） |
+| 硅基流动 | api.siliconflow.cn/v1 | DeepSeek-V3（Qwen2.5-72B/7B, DeepSeek-R1） |
+| 豆包（方舟） | ark.cn-beijing.volces.com/api/v3 | doubao-seed-1-6（1-5-pro/lite） |
+| 腾讯混元 | api.hunyuan.cloud.tencent.com/v1 | hunyuan-turbos-latest（pro/standard/lite） |
+| 百度千帆 | qianfan.baidubce.com/v2 | ernie-4.5-turbo-128k（turbo-32k, speed-128k） |
+| 零一万物 | api.lingyiwanwu.com/v1 | yi-lightning（yi-large, medium） |
+| MiniMax | api.minimaxi.com/v1 | MiniMax-M1（Text-01, abab6.5s） |
+| Google Gemini | generativelanguage.googleapis.com/v1beta/openai | gemini-2.5-flash（2.5-pro, 2.0-flash） |
+| OpenAI | api.openai.com/v1 | gpt-4o-mini（gpt-4o, 4.1-mini, 4.1, o4-mini） |
+| xAI Grok | api.x.ai/v1 | grok-3-mini（grok-3, grok-4） |
+| OpenRouter | openrouter.ai/api/v1 | openai/gpt-4o-mini（deepseek, qwen, claude 聚合） |
+| Ollama（本地） | 127.0.0.1:11434/v1 | qwen2.5:7b（免 Key） |
+| 自定义 | 任意 OpenAI 兼容端点 | 自填 |
+
+> 端点与模型名可能随供应商迭代变化（如豆包需以方舟控制台开通的接入点名为准）；如遇失效，选「自定义」手填，或在设置面板覆盖任意字段。
+> API Key 存于 VS Code SecretStorage（操作系统级加密），不会出现在配置文件或日志中。
 
 ## 任务运行器（lite 模式）
 

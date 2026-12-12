@@ -2,7 +2,7 @@
   "name": "zero",
   "displayName": "Zero — 多 Agent 任务系统",
   "description": "Zero 多 Agent 系统的 VS Code / Cursor 交互入口：一键安装 .zero 运行时、常见 LLM API 设置（DeepSeek/Moonshot/通义/智谱/Ollama/OpenAI）、任务运行面板与用户可修改配置。",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "Jorian93",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
@@ -15,9 +15,19 @@
       "properties": {
         "zero.llm.provider": {
           "type": "string",
-          "enum": ["openai", "deepseek", "moonshot", "qwen", "zhipu", "ollama", "custom"],
+          "enum": ["deepseek", "moonshot", "qwen", "zhipu", "siliconflow", "doubao", "hunyuan", "qianfan", "yi", "minimax", "gemini", "openai", "xai", "openrouter", "ollama", "custom"],
+          "enumDescriptions": [
+            "DeepSeek（深度求索）", "Moonshot（Kimi）", "通义千问（阿里云百炼）", "智谱 GLM（BigModel）", "硅基流动（聚合）",
+            "豆包（火山方舟）", "腾讯混元", "百度千帆（文心）", "零一万物", "MiniMax", "Google Gemini（OpenAI 兼容）",
+            "OpenAI", "xAI（Grok）", "OpenRouter（聚合）", "Ollama（本地，免 Key）", "自定义（OpenAI 兼容）"
+          ],
+          "enumItemLabels": [
+            "DeepSeek", "Moonshot / Kimi", "通义千问", "智谱 GLM", "硅基流动",
+            "豆包", "腾讯混元", "百度千帆", "零一万物", "MiniMax", "Google Gemini",
+            "OpenAI", "xAI Grok", "OpenRouter", "Ollama（本地）", "自定义"
+          ],
           "default": "deepseek",
-          "description": "LLM 服务商（决定 baseUrl/model 预设；均为 OpenAI 兼容接口）。API Key 请用命令 Zero: 设置 API Key（存入加密存储）。"
+          "description": "LLM 服务商（自动带出端点/模型/推荐参数；均为 OpenAI 兼容接口）。只需再设置 API Key（命令 Zero: 设置 API Key，或在 Zero 对话视图右上角 🔑）。"
         },
         "zero.llm.baseUrl": {
           "type": "string",
@@ -29,8 +39,8 @@
           "default": "",
           "description": "模型名（留空使用服务商预设；custom 必填），如 deepseek-chat / qwen-plus / glm-4-flash"
         },
-        "zero.llm.temperature": { "type": "number", "default": 0.2, "description": "采样温度" },
-        "zero.llm.maxTokens": { "type": "number", "default": 4096, "description": "单次回复最大 token" },
+        "zero.llm.temperature": { "type": "number", "default": -1, "description": "采样温度（-1 = 跟随供应商预设；填 ≥0 的值则覆盖）" },
+        "zero.llm.maxTokens": { "type": "number", "default": -1, "description": "单次回复最大 token（-1 = 跟随供应商预设；填 >0 的值则覆盖）" },
         "zero.install.sourceUrl": {
           "type": "string",
           "default": "https://github.com/Jorian93/zero",

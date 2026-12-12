@@ -12,15 +12,109 @@ const path = require('path');
 const os = require('os');
 const { exec } = require('child_process');
 
-/** 服务商预设（均为 OpenAI 兼容 chat/completions 接口） */
+/**
+ * 服务商预设注册表（均为 OpenAI 兼容 chat/completions 接口）。
+ * 字段：label 显示名 / baseUrl 端点 / apiKeyUrl 取 Key 控制台 / models 可选模型（首个为默认）/
+ *       temperature、maxTokens 推荐参数 / local=true 本地服务免 Key / note 备注。
+ * 说明：端点与模型名可能随供应商迭代变化，如遇失效可用 provider=custom 自填；也可在设置面板覆盖任意字段。
+ */
 const PROVIDERS = {
-    openai:   { baseUrl: 'https://api.openai.com/v1',                    model: 'gpt-4o-mini' },
-    deepseek: { baseUrl: 'https://api.deepseek.com/v1',                  model: 'deepseek-chat' },
-    moonshot: { baseUrl: 'https://api.moonshot.cn/v1',                   model: 'moonshot-v1-8k' },
-    qwen:     { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-    zhipu:    { baseUrl: 'https://open.bigmodel.cn/api/paas/v4',         model: 'glm-4-flash' },
-    ollama:   { baseUrl: 'http://127.0.0.1:11434/v1',                    model: 'qwen2.5:7b' },
-    custom:   { baseUrl: '',                                             model: '' }
+    deepseek: {
+        label: 'DeepSeek（深度求索）', baseUrl: 'https://api.deepseek.com/v1',
+        apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+        models: ['deepseek-chat', 'deepseek-reasoner'], defaultModel: 'deepseek-chat',
+        temperature: 0.2, maxTokens: 4096, note: '性价比高，reasoner 为推理模型'
+    },
+    moonshot: {
+        label: 'Moonshot（Kimi）', baseUrl: 'https://api.moonshot.cn/v1',
+        apiKeyUrl: 'https://platform.moonshot.cn/console/api-keys',
+        models: ['kimi-k2-0905-preview', 'moonshot-v1-32k', 'moonshot-v1-8k', 'moonshot-v1-128k'], defaultModel: 'moonshot-v1-32k',
+        temperature: 0.3, maxTokens: 4096
+    },
+    qwen: {
+        label: '通义千问（阿里云百炼）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        apiKeyUrl: 'https://bailian.console.aliyun.com/',
+        models: ['qwen-plus', 'qwen-max', 'qwen-turbo', 'qwen-long', 'qwen3-coder-plus'], defaultModel: 'qwen-plus',
+        temperature: 0.2, maxTokens: 4096, note: 'DashScope OpenAI 兼容模式'
+    },
+    zhipu: {
+        label: '智谱 GLM（BigModel）', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+        apiKeyUrl: 'https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys',
+        models: ['glm-4.5', 'glm-4.5-air', 'glm-4-plus', 'glm-4-flash', 'glm-4-air'], defaultModel: 'glm-4-flash',
+        temperature: 0.2, maxTokens: 4096, note: 'glm-4-flash 为免费档'
+    },
+    siliconflow: {
+        label: '硅基流动（聚合）', baseUrl: 'https://api.siliconflow.cn/v1',
+        apiKeyUrl: 'https://cloud.siliconflow.cn/account/ak',
+        models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct', 'Qwen/Qwen2.5-7B-Instruct', 'deepseek-ai/DeepSeek-R1'], defaultModel: 'deepseek-ai/DeepSeek-V3',
+        temperature: 0.2, maxTokens: 4096
+    },
+    doubao: {
+        label: '豆包（火山方舟）', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+        apiKeyUrl: 'https://console.volcengine.com/ark',
+        models: ['doubao-seed-1-6-250615', 'doubao-1-5-pro-32k-250115', 'doubao-1-5-lite-32k-250115'], defaultModel: 'doubao-seed-1-6-250615',
+        temperature: 0.2, maxTokens: 4096, note: '模型名以方舟控制台开通的推理接入点为准'
+    },
+    hunyuan: {
+        label: '腾讯混元', baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1',
+        apiKeyUrl: 'https://console.cloud.tencent.com/hunyuan/api-key',
+        models: ['hunyuan-turbos-latest', 'hunyuan-pro', 'hunyuan-standard', 'hunyuan-lite'], defaultModel: 'hunyuan-turbos-latest',
+        temperature: 0.2, maxTokens: 4096
+    },
+    qianfan: {
+        label: '百度千帆（文心）', baseUrl: 'https://qianfan.baidubce.com/v2',
+        apiKeyUrl: 'https://console.bce.baidu.com/iam/#/iam/apikey/list',
+        models: ['ernie-4.5-turbo-128k', 'ernie-4.5-turbo-32k', 'ernie-speed-128k'], defaultModel: 'ernie-4.5-turbo-128k',
+        temperature: 0.2, maxTokens: 4096
+    },
+    yi: {
+        label: '零一万物（ Yi）', baseUrl: 'https://api.lingyiwanwu.com/v1',
+        apiKeyUrl: 'https://platform.lingyiwanwu.com/apikeys',
+        models: ['yi-lightning', 'yi-large', 'yi-medium'], defaultModel: 'yi-lightning',
+        temperature: 0.2, maxTokens: 4096
+    },
+    minimax: {
+        label: 'MiniMax', baseUrl: 'https://api.minimaxi.com/v1',
+        apiKeyUrl: 'https://platform.minimaxi.com/user-center/basic-information/interface-key',
+        models: ['MiniMax-M1', 'MiniMax-Text-01', 'abab6.5s-chat'], defaultModel: 'MiniMax-M1',
+        temperature: 0.2, maxTokens: 4096, note: '使用 OpenAI 兼容的文本接口'
+    },
+    gemini: {
+        label: 'Google Gemini（OpenAI 兼容）', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKeyUrl: 'https://aistudio.google.com/apikey',
+        models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'], defaultModel: 'gemini-2.5-flash',
+        temperature: 0.2, maxTokens: 4096, note: 'Google 官方 OpenAI 兼容端点'
+    },
+    openai: {
+        label: 'OpenAI', baseUrl: 'https://api.openai.com/v1',
+        apiKeyUrl: 'https://platform.openai.com/api-keys',
+        models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1', 'o4-mini'], defaultModel: 'gpt-4o-mini',
+        temperature: 0.2, maxTokens: 4096
+    },
+    xai: {
+        label: 'xAI（Grok）', baseUrl: 'https://api.x.ai/v1',
+        apiKeyUrl: 'https://console.x.ai',
+        models: ['grok-3-mini', 'grok-3', 'grok-4'], defaultModel: 'grok-3-mini',
+        temperature: 0.2, maxTokens: 4096
+    },
+    openrouter: {
+        label: 'OpenRouter（聚合）', baseUrl: 'https://openrouter.ai/api/v1',
+        apiKeyUrl: 'https://openrouter.ai/keys',
+        models: ['openai/gpt-4o-mini', 'deepseek/deepseek-chat', 'qwen/qwen-2.5-72b-instruct', 'anthropic/claude-3.5-sonnet'], defaultModel: 'openai/gpt-4o-mini',
+        temperature: 0.2, maxTokens: 4096
+    },
+    ollama: {
+        label: 'Ollama（本地）', baseUrl: 'http://127.0.0.1:11434/v1',
+        apiKeyUrl: '',
+        models: ['qwen2.5:7b', 'qwen2.5:14b', 'deepseek-r1:7b', 'llama3.1:8b', 'glm4:9b'], defaultModel: 'qwen2.5:7b',
+        temperature: 0.2, maxTokens: 4096, local: true, note: '本地免 Key；模型名取决于 ollama pull 过的模型'
+    },
+    custom: {
+        label: '自定义（OpenAI 兼容）', baseUrl: '',
+        apiKeyUrl: '',
+        models: [], defaultModel: '',
+        temperature: 0.2, maxTokens: 4096, note: '任意 OpenAI 兼容端点，baseUrl 与模型必填'
+    }
 };
 
 /** .zero 运行时包含的目录 */
@@ -96,13 +190,22 @@ function writeText(p, text) {
     fs.writeFileSync(p, String(text).replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'), 'utf-8');
 }
 
-/** 解析 LLM 连接参数：provider 预设 + 用户覆盖（baseUrl/model） */
+/** 解析 LLM 连接参数：供应商预设（端点/默认模型/推荐参数）+ 用户覆盖。
+
+    覆盖规则：baseUrl/model 留空 → 用预设；temperature/maxTokens 设为 -1 或未设 → 用预设推荐值。
+*/
 function resolveLlm() {
     const provider = cfg('llm.provider') || 'deepseek';
     const preset = PROVIDERS[provider] || PROVIDERS.custom;
     const baseUrl = (cfg('llm.baseUrl') || preset.baseUrl || '').replace(/\/+$/, '');
-    const model = cfg('llm.model') || preset.model || '';
-    return { provider, baseUrl, model, temperature: cfg('llm.temperature') ?? 0.2, maxTokens: cfg('llm.maxTokens') ?? 4096 };
+    const model = cfg('llm.model') || preset.defaultModel || '';
+    const t = cfg('llm.temperature');
+    const mt = cfg('llm.maxTokens');
+    return {
+        provider, preset, baseUrl, model,
+        temperature: (typeof t === 'number' && t >= 0) ? t : preset.temperature,
+        maxTokens: (typeof mt === 'number' && mt > 0) ? mt : preset.maxTokens
+    };
 }
 
 /** node http(s) JSON POST：返回 {status, json}（超时 120s；失败时 status=0） */
@@ -177,7 +280,7 @@ async function llmReady() {
     if (!llm.baseUrl || !llm.model) {
         return { ok: false, reason: 'baseUrl/model 未配置（请打开设置面板选择服务商或填写）' };
     }
-    const local = llm.provider === 'ollama' || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(llm.baseUrl);
+    const local = !!(llm.preset && llm.preset.local) || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(llm.baseUrl);
     if (!local && !(await getApiKey())) {
         return { ok: false, reason: '尚未设置 API Key' };
     }
@@ -737,7 +840,7 @@ class ZeroTreeProvider {
                 : `⚠️ 安装异常，缺失: ${v.missing.join(', ')}`));
         }
         const llm = resolveLlm();
-        nodes.push(new ZeroNode(`🤖 LLM: ${llm.provider} / ${llm.model || '未设置模型'}`));
+        nodes.push(new ZeroNode(`🤖 LLM: ${(llm.preset && llm.preset.label) || llm.provider} / ${llm.model || '未设置模型'}`));
         const runs = listRuns(ws);
         nodes.push(new ZeroNode(`📂 运行记录（${runs.length}）`));
         for (const r of runs.slice(0, 20)) {
@@ -940,6 +1043,12 @@ function openSettingsPanel() {
     const panel = vscode.window.createWebviewPanel('zeroSettings', 'Zero 设置', vscode.ViewColumn.One, { enableScripts: true });
     const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const providers = Object.keys(PROVIDERS);
+    // 面板内嵌的供应商预设（切换供应商时自动带出端点/模型/参数/取 Key 地址）
+    const pv = {};
+    for (const [id, p] of Object.entries(PROVIDERS)) {
+        pv[id] = { label: p.label, baseUrl: p.baseUrl, models: p.models, defaultModel: p.defaultModel,
+            temperature: p.temperature, maxTokens: p.maxTokens, apiKeyUrl: p.apiKeyUrl, local: !!p.local, note: p.note || '' };
+    }
     const html = [];
     html.push('<!DOCTYPE html><html><head><meta charset="utf-8"><style>');
     html.push('body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;font-size:13px;max-width:640px}');
@@ -949,14 +1058,16 @@ function openSettingsPanel() {
     html.push('button{margin-top:12px;padding:6px 14px;background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:none;cursor:pointer}');
     html.push('#msg{margin-top:10px;white-space:pre-wrap;color:var(--vscode-descriptionForeground)}');
     html.push('</style></head><body>');
-    html.push('<h3>LLM API 设置</h3>');
+    html.push('<h3>LLM API 设置 <small style="font-weight:normal;opacity:.7">选供应商 → 粘贴 Key → 测试即可，端点/模型/参数自动带出</small></h3>');
     html.push('<label>服务商</label><select id="provider">' +
-        providers.map((p) => `<option value="${p}" ${llm.provider === p ? 'selected' : ''}>${p}</option>`).join('') + '</select>');
-    html.push('<label>baseUrl（留空使用服务商预设）</label><input id="baseUrl" value="' + esc(cfg('llm.baseUrl')) + '" placeholder="https://api.deepseek.com/v1">');
-    html.push('<label>模型（留空使用预设）</label><input id="model" value="' + esc(cfg('llm.model')) + '" placeholder="deepseek-chat">');
-    html.push('<div class="row"><div><label>温度</label><input id="temperature" type="number" step="0.1" value="' + (cfg('llm.temperature') ?? 0.2) + '"></div>');
-    html.push('<div><label>maxTokens</label><input id="maxTokens" type="number" value="' + (cfg('llm.maxTokens') ?? 4096) + '"></div></div>');
-    html.push('<label>API Key（写入加密存储，不落盘明文；已设置则留空保持不变）</label><input id="apiKey" type="password">');
+        providers.map((p) => `<option value="${p}" ${llm.provider === p ? 'selected' : ''}>${esc(PROVIDERS[p].label)}</option>`).join('') + '</select>');
+    html.push('<div id="pnote" style="opacity:.7;font-size:12px;margin-top:4px"></div>');
+    html.push('<label>API Key（写入加密存储，不落盘明文；已设置则留空保持不变）</label>');
+    html.push('<div class="row"><input id="apiKey" type="password" style="flex:1"><button id="openKeyUrl" style="margin-top:0;white-space:nowrap">🔑 获取 Key</button></div>');
+    html.push('<label>模型（可下拉选择或手动输入；留空用预设默认）</label><input id="model" list="modelList" value="' + esc(cfg('llm.model')) + '"><datalist id="modelList"></datalist>');
+    html.push('<label>baseUrl（留空使用预设：<span id="purl"></span>）</label><input id="baseUrl" value="' + esc(cfg('llm.baseUrl')) + '">');
+    html.push('<div class="row"><div><label>温度（-1 = 跟随供应商预设）</label><input id="temperature" type="number" step="0.1" value="' + (cfg('llm.temperature') ?? -1) + '"></div>');
+    html.push('<div><label>maxTokens（-1 = 跟随供应商预设）</label><input id="maxTokens" type="number" value="' + (cfg('llm.maxTokens') ?? -1) + '"></div></div>');
     html.push('<button id="applyLlm">应用 LLM 设置</button> <button id="testLlm">🧪 测试连接</button>');
     html.push('<h3>安装与网络</h3>');
     html.push('<label>源仓库</label><input id="sourceUrl" value="' + esc(cfg('install.sourceUrl')) + '">');
@@ -974,9 +1085,25 @@ function openSettingsPanel() {
     html.push('function val(id){return document.getElementById(id).value;}');
     html.push('function num(id){return parseFloat(document.getElementById(id).value)||0;}');
     html.push('function chk(id){return document.getElementById(id).checked;}');
+    // 供应商预设联动：切换时自动带出模型/参数/取 Key 地址（baseUrl 留空=用预设）
+    html.push('const P = ' + JSON.stringify(pv) + ';');
+    html.push('function numOr(id){ var v = parseFloat(document.getElementById(id).value); return isNaN(v) ? -1 : v; }');
+    html.push('function updateProvider(id) { var p = P[id] || {}; var dl = document.getElementById("modelList"); dl.innerHTML = "";');
+    html.push('  (p.models || []).forEach(function (m) { var o = document.createElement("option"); o.value = m; dl.appendChild(o); });');
+    html.push('  document.getElementById("model").placeholder = p.defaultModel || "（自定义，必填）";');
+    html.push('  document.getElementById("baseUrl").placeholder = p.baseUrl || "（自定义，必填）";');
+    html.push('  document.getElementById("purl").textContent = p.baseUrl || "无";');
+    html.push('  document.getElementById("pnote").textContent = p.note || "";');
+    html.push('  document.getElementById("openKeyUrl").style.display = p.apiKeyUrl ? "" : "none"; }');
+    html.push('function applyProviderDefaults(id) { var p = P[id] || {};');
+    html.push('  document.getElementById("model").value = p.defaultModel || ""; document.getElementById("baseUrl").value = "";');
+    html.push('  document.getElementById("temperature").value = p.temperature; document.getElementById("maxTokens").value = p.maxTokens; updateProvider(id); }');
+    html.push('document.getElementById("provider").onchange = function (e) { applyProviderDefaults(e.target.value); };');
+    html.push('document.getElementById("openKeyUrl").onclick = function () { vsapi.postMessage({ type: "openKeyUrl", id: document.getElementById("provider").value }); };');
+    html.push('updateProvider(document.getElementById("provider").value);');
     html.push('document.getElementById("applyLlm").onclick = () => vsapi.postMessage({type:"applyLlm", v:{');
     html.push(' provider: val("provider"), baseUrl: val("baseUrl"), model: val("model"),');
-    html.push(' temperature: num("temperature"), maxTokens: num("maxTokens"), apiKey: val("apiKey") }});');
+    html.push(' temperature: numOr("temperature"), maxTokens: numOr("maxTokens"), apiKey: val("apiKey") }});');
     html.push('document.getElementById("testLlm").onclick = () => vsapi.postMessage({type:"testLlm"});');
     html.push('document.getElementById("applyOther").onclick = () => vsapi.postMessage({type:"applyOther", v:{');
     html.push(' sourceUrl: val("sourceUrl"), branch: val("branch"), proxy: val("proxy"), localSource: val("localSource"),');
@@ -1010,6 +1137,10 @@ function openSettingsPanel() {
             }
             panel.webview.postMessage({ text: '✅ 安装/运行配置已应用' });
             log('安装与运行配置已更新');
+        } else if (m.type === 'openKeyUrl') {
+            // 打开当前供应商的 API Key 控制台（默认浏览器）
+            const p = PROVIDERS[m.id];
+            if (p && p.apiKeyUrl) { vscode.env.openExternal(vscode.Uri.parse(p.apiKeyUrl)); }
         } else if (m.type === 'testLlm') {
             // 面板内测试连接：就绪检查 → 真实调用一次极小请求 → 结果回显到面板
             panel.webview.postMessage({ text: '⏳ 正在测试 LLM 连接…' });
@@ -1132,4 +1263,4 @@ function activate(context) {
 function deactivate() { /* 无需清理 */ }
 
 // 导出内部工具仅供冒烟测试使用（VS Code 运行时只使用 activate/deactivate）
-module.exports = { activate, deactivate, _internals: { compactMessages, llmReady } };
+module.exports = { activate, deactivate, _internals: { compactMessages, llmReady, PROVIDERS, resolveLlm } };

@@ -15,6 +15,8 @@ let chatProvider = null;
 const commands = {};
 const posted = [];
 let msgHandler = null;
+let lastPanelWebview = null;
+const opened = [];
 
 function makeWebview() {
     return {
@@ -28,9 +30,10 @@ function makeWebview() {
 }
 
 const vscodeStub = {
+    env: { openExternal: async (u) => { opened.push(u); return true; } },
     window: {
         createOutputChannel: () => ({ appendLine() {}, show() {}, dispose() {} }),
-        createWebviewPanel: () => ({ webview: makeWebview(), dispose() {}, onDidDispose() {}, reveal() {} }),
+        createWebviewPanel: () => { lastPanelWebview = makeWebview(); return { webview: lastPanelWebview, dispose() {}, onDidDispose() {}, reveal() {} }; },
         registerTreeDataProvider: () => ({ dispose() {} }),
         registerWebviewViewProvider: (id, p) => { if (id === 'zeroChat') { chatProvider = p; } return { dispose() {} }; },
         showWarningMessage: async () => undefined,
@@ -55,7 +58,7 @@ const vscodeStub = {
     ProgressLocation: { Notification: 15 },
     ViewColumn: { One: 1 },
     ConfigurationTarget: { Global: 1 },
-    Uri: { file: (p) => ({ fsPath: p }) }
+    Uri: { file: (p) => ({ fsPath: p }), parse: (s) => s }
 };
 
 const origLoad = Module._load;
@@ -113,6 +116,30 @@ Module._load = function (request) {
     posted.length = 0;
     await msgHandler({ type: 'testLlm' });   // msgHandler 此刻指向最新设置面板的处理器
     assert(posted.some((m) => m.text && /API Key|未配置|测试失败|连接成功/.test(m.text)), '面板测试连接无结果回显');
+    // 3c) 设置面板含预设联动元素（模型下拉/取 Key 按钮/内嵌预设表），「获取 Key」打开对应控制台
+    const panelHtml = lastPanelWebview.html;
+    assert(/id="modelList"/.test(panelHtml) && /id="openKeyUrl"/.test(panelHtml) && /const P = \{/.test(panelHtml), '设置面板缺少预设联动元素');
+    await msgHandler({ type: 'openKeyUrl', id: 'deepseek' });
+    assert(opened.some((u) => String(u).includes('platform.deepseek.com')), 'openKeyUrl 未打开控制台');
+
+    // 4) 供应商预设注册表完整性 + 无配置时的默认解析（用户只需选供应商 + 给 Key）
+    const { PROVIDERS, resolveLlm } = ext._internals;
+    const ids = Object.keys(PROVIDERS);
+    assert(ids.length >= 15, '预设供应商数量不足: ' + ids.length);
+    for (const [id, p] of Object.entries(PROVIDERS)) {
+        assert(p.label && typeof p.label === 'string', id + ' 缺少 label');
+        if (id !== 'custom') {
+            // custom 允许无预设；其余供应商必须有模型列表且默认模型在列表中
+            assert(Array.isArray(p.models) && p.models.length > 0 && p.defaultModel && p.models.includes(p.defaultModel), id + ' defaultModel 不在 models 中');
+        }
+        assert(typeof p.temperature === 'number' && p.temperature >= 0, id + ' temperature 非法');
+        assert(typeof p.maxTokens === 'number' && p.maxTokens > 0, id + ' maxTokens 非法');
+        if (id !== 'custom') { assert(/^https?:\/\//.test(p.baseUrl), id + ' baseUrl 非法'); }
+        if (!p.local && id !== 'custom') { assert(/^https?:\/\//.test(p.apiKeyUrl || ''), id + ' 缺少 apiKeyUrl'); }
+    }
+    const r0 = resolveLlm();   // stub 配置全空 → deepseek 预设端点/模型/参数
+    assert(r0.provider === 'deepseek' && r0.baseUrl === PROVIDERS.deepseek.baseUrl && r0.model === 'deepseek-chat'
+        && r0.temperature === 0.2 && r0.maxTokens === 4096, 'resolveLlm 默认预设解析异常: ' + JSON.stringify(r0));
 
     // 4) 全部命令已注册
     for (const c of ['zero.install', 'zero.verify', 'zero.uninstall', 'zero.newRun', 'zero.resumeRun',
